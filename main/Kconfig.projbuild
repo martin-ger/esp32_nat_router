@@ -2,11 +2,17 @@ menu "Example Configuration"
 
     config STORE_HISTORY
         bool "Store command history in flash"
-        default y
+        default n
         help
             Linenoise line editing library provides functions to save and load
             command history. If this option is enabled, initalizes a FAT filesystem
             and uses it to store command history.
+
+            Off by default: the history is stored in plain text and contains
+            every serial console command, including passwords and WireGuard
+            keys (set_sta, set_ap, set_router_password, set_vpn). It is not
+            erased by factory_reset. With this option off, a history left in
+            the "storage" partition by older firmware is erased once at boot.
 
 endmenu
 

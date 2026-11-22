@@ -29,7 +29,11 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #include "linenoise/linenoise.h"
 #include "argtable3/argtable3.h"
+#if CONFIG_STORE_HISTORY
 #include "esp_vfs_fat.h"
+#else
+#include "esp_partition.h"
+#endif
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
@@ -219,6 +223,36 @@ static void initialize_filesystem(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to mount FATFS (%s)", esp_err_to_name(err));
         return;
+    }
+}
+#else
+/* Older firmware stored the console history (incl. passwords and keys typed
+ * on the serial console) in a FAT on the "storage" partition. Nothing uses
+ * that partition now, so erase it once: if it is already blank, this is just
+ * a quick read scan at boot. */
+static void erase_stale_history(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                        ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
+    if (!p) {
+        return;
+    }
+    uint32_t buf[64];
+    for (size_t off = 0; off < p->size; off += sizeof(buf)) {
+        if (esp_partition_read(p, off, buf, sizeof(buf)) != ESP_OK) {
+            return;
+        }
+        for (size_t i = 0; i < sizeof(buf) / sizeof(buf[0]); i++) {
+            if (buf[i] != 0xFFFFFFFF) {
+                esp_err_t err = esp_partition_erase_range(p, 0, p->size);
+                if (err == ESP_OK) {
+                    ESP_LOGI(TAG, "Old command history in '%s' erased", p->label);
+                } else {
+                    ESP_LOGW(TAG, "Erasing '%s' failed: 0x%x", p->label, err);
+                }
+                return;
+            }
+        }
     }
 }
 #endif // CONFIG_STORE_HISTORY
@@ -1301,6 +1335,7 @@ void app_main(void)
     initialize_filesystem();
     ESP_LOGI(TAG, "Command history enabled");
 #else
+    erase_stale_history();
     ESP_LOGI(TAG, "Command history disabled");
 #endif
 
