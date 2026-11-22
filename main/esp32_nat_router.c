@@ -1166,7 +1166,8 @@ void wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, c
 
     // Set DNS server address for DHCP clients.
     // When no STA is configured, point clients at the AP itself so the
-    // captive-portal DNS server can intercept all queries.
+    // captive-portal DNS server (if started, see start_webserver) can
+    // intercept all queries.
     if (strlen(ssid) > 0) {
         const char *eff_dns = effective_ap_dns();
         const char *dns_src = eff_dns ? eff_dns : "1.1.1.1";

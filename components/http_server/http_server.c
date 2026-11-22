@@ -3842,9 +3842,12 @@ httpd_handle_t start_webserver(uint16_t port)
             web_server_start_captive_dns();
         }
 #else
-        // Start captive portal DNS only when no upstream WiFi is configured
-        if (ssid == NULL || strlen(ssid) == 0) {
-            ESP_LOGI(TAG, "No STA configured, starting captive portal DNS");
+        // Start captive portal DNS only while the router is unconfigured: no
+        // upstream WiFi, open AP and no web password. A deliberately standalone
+        // AP (password set) must not trap clients in the portal (issue #280).
+        if ((ssid == NULL || strlen(ssid) == 0) &&
+            strlen(ap_passwd) == 0 && !is_web_password_set()) {
+            ESP_LOGI(TAG, "Router unconfigured, starting captive portal DNS");
             httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, captive_redirect_handler);
             web_server_start_captive_dns();
         }
