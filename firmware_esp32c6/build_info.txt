@@ -1,7 +1,7 @@
 ESP32 NAT Router Build Information
 =================================
 Target: ESP32-C6 (esp32c6)
-Build Time: 2026-11-21 15:35:36
-Git Hash: f413518
+Build Time: 2026-12-13 13:34:46
+Git Hash: c5a59a1
 Binary Files: 4
 Build Directory: build_esp32c6

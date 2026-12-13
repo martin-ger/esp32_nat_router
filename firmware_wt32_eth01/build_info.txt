@@ -1,7 +1,7 @@
 ESP32 NAT Router Build Information
 =================================
 Target: WT32-ETH01 (Ethernet) (wt32_eth01)
-Build Time: 2026-11-21 15:24:02
-Git Hash: f413518
+Build Time: 2026-12-13 13:23:54
+Git Hash: c5a59a1
 Binary Files: 4
 Build Directory: build_eth

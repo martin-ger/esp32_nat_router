@@ -1,7 +1,7 @@
 ESP32 NAT Router Build Information
 =================================
 Target: Olimex ESP32-POE-ISO (Ethernet) (esp32_poe_iso)
-Build Time: 2026-11-21 15:26:58
-Git Hash: f413518
+Build Time: 2026-12-13 13:26:30
+Git Hash: c5a59a1
 Binary Files: 4
 Build Directory: build_poe_iso
