@@ -84,6 +84,18 @@ static void html_escape_to(char *dst, size_t dst_len, const char *src)
     free(e);
 }
 
+/* set_ap/set_sta URL-decode their arguments again (preprocess_string), but the web handlers pass
+ * already-decoded values. Re-escape '%' and '+' so that second decode is a no-op ('+' would become ' '). */
+static void cmd_arg_escape(const char *src, char *dst, size_t dst_len)
+{
+    size_t o = 0;
+    for (; *src && o + 4 <= dst_len; src++) {
+        if (*src == '%' || *src == '+') o += snprintf(dst + o, dst_len - o, "%%%02X", (unsigned char)*src);
+        else dst[o++] = *src;
+    }
+    dst[o < dst_len ? o : dst_len - 1] = '\0';
+}
+
 /* Get client IP address string from HTTP request */
 static const char *get_client_ip(httpd_req_t *req, char *buf, size_t buf_len)
 {
@@ -1677,9 +1689,12 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                     // Set SSID and password
                     int argc = 3;
                     char* argv[3];
+                    char esc1[3 * sizeof(param1)], esc2[3 * sizeof(param2)];
+                    cmd_arg_escape(param1, esc1, sizeof(esc1));
+                    cmd_arg_escape(param2, esc2, sizeof(esc2));
                     argv[0] = "set_ap";
-                    argv[1] = param1;
-                    argv[2] = param2;
+                    argv[1] = esc1;
+                    argv[2] = esc2;
                     set_ap(argc, argv);
 
                     // Check for optional AP IP address
@@ -1818,11 +1833,14 @@ static esp_err_t config_get_handler(httpd_req_t *req)
 
                             int argc = 0;
                             char* argv[7];
+                            char esc1[3 * sizeof(param1)], esc2[3 * sizeof(param2)];
+                            cmd_arg_escape(param1, esc1, sizeof(esc1));
+                            cmd_arg_escape(param2, esc2, sizeof(esc2));
                             argv[argc++] = "set_sta";
                             //SSID
-                            argv[argc++] = param1;
+                            argv[argc++] = esc1;
                             //Password
-                            argv[argc++] = param2;
+                            argv[argc++] = esc2;
                             //Username
                             if(strlen(param3)) {
                                 argv[argc++] = "-u";
@@ -3439,9 +3457,12 @@ static esp_err_t setup_get_handler(httpd_req_t *req)
 
                     int argc = 3;
                     char* argv[3];
+                    char esc1[3 * sizeof(param1)], esc2[3 * sizeof(param2)];
+                    cmd_arg_escape(param1, esc1, sizeof(esc1));
+                    cmd_arg_escape(param2, esc2, sizeof(esc2));
                     argv[0] = "set_ap";
-                    argv[1] = param1;
-                    argv[2] = param2;
+                    argv[1] = esc1;
+                    argv[2] = esc2;
                     set_ap(argc, argv);
                 }
             }
@@ -3474,9 +3495,12 @@ static esp_err_t setup_get_handler(httpd_req_t *req)
 
                     int argc = 3;
                     char* argv[3];
+                    char esc1[3 * sizeof(param1)], esc2[3 * sizeof(param2)];
+                    cmd_arg_escape(param1, esc1, sizeof(esc1));
+                    cmd_arg_escape(param2, esc2, sizeof(esc2));
                     argv[0] = "set_sta";
-                    argv[1] = param1;
-                    argv[2] = param2;
+                    argv[1] = esc1;
+                    argv[2] = esc2;
                     set_sta(argc, argv);
                     esp_timer_start_once(restart_timer, 500000);
                 }
