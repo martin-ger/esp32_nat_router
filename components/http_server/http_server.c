@@ -52,6 +52,12 @@
 #include "mbedtls/md.h"
 #include "mbedtls/base64.h"
 
+#if CONFIG_USB_LAN_ENABLE
+#define USB_LAN_NET_PREFIX (esp_ip4addr_aton(CONFIG_USB_LAN_IP) & 0x00FFFFFF)
+#else
+#define USB_LAN_NET_PREFIX 0xFFFFFFFFu
+#endif
+
 static const char *TAG = "HTTPServer";
 
 /* Stream one HTTP chunk and abort the handler immediately if the send fails.
@@ -2511,15 +2517,16 @@ static esp_err_t mappings_get_handler(httpd_req_t *req)
                         }
                         uint16_t int_port = atoi(param4);
 
-                        /* Validate internal IP is in same /24 network as AP interface */
+                        /* Validate internal IP is in AP or USB LAN /24 network */
                         const char *err_msg = NULL;
                         if (int_ip == IPADDR_NONE) {
                             err_msg = "Invalid IP address or device name";
-                        } else if ((int_ip & 0x00FFFFFF) != (my_ap_ip & 0x00FFFFFF)) {
+                        } else if ((int_ip & 0x00FFFFFF) != (my_ap_ip & 0x00FFFFFF) &&
+                                   (int_ip & 0x00FFFFFF) != USB_LAN_NET_PREFIX) {
                             esp_ip4_addr_t ap_addr;
                             ap_addr.addr = my_ap_ip;
-                            ESP_LOGW(TAG, "Internal IP not in AP network (" IPSTR "/24)", IP2STR(&ap_addr));
-                            err_msg = "Internal IP must be in the same network as the AP";
+                            ESP_LOGW(TAG, "Internal IP not in AP/USB LAN network (" IPSTR "/24)", IP2STR(&ap_addr));
+                            err_msg = "Internal IP must be in the same network as the AP or USB LAN";
                         } else {
                             /* Check if external port is already in use for this protocol */
                             for (int i = 0; i < IP_PORTMAP_MAX; i++) {

@@ -1410,8 +1410,15 @@ int portmap(int argc, char **argv)
     uint16_t int_port = portmap_args.int_port->ival[0];
 
     if (add) {
-        /* Validate internal IP is in same /24 network as AP interface */
-        if ((int_ip & 0x00FFFFFF) != (my_ap_ip & 0x00FFFFFF)) {
+        /* Validate internal IP is in AP or USB LAN /24 network */
+        bool in_ap_net = ((int_ip & 0x00FFFFFF) == (my_ap_ip & 0x00FFFFFF));
+#if CONFIG_USB_LAN_ENABLE
+        uint32_t usb_net = esp_ip4addr_aton(CONFIG_USB_LAN_IP);
+        bool in_usb_net = ((int_ip & 0x00FFFFFF) == (usb_net & 0x00FFFFFF));
+#else
+        bool in_usb_net = false;
+#endif
+        if (!in_ap_net && !in_usb_net) {
             ip4_addr_t ap_addr, int_addr;
             ap_addr.addr = my_ap_ip;
             int_addr.addr = int_ip;
