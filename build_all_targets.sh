@@ -5,7 +5,7 @@
 
 set -e  # Exit on any error
 
-# Build targets in order
+# Build targets in order. CMakePresets.json has the same targets for VS Code.
 BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3" "p4_nano_wifi6_db" "esp32_s3_eth")
 
 # Target descriptions

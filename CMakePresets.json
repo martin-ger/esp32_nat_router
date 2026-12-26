@@ -1,0 +1,115 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "esp32",
+      "displayName": "ESP32 (Original)",
+      "description": "ESP32 (Original)",
+      "binaryDir": "build_esp32",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32",
+        "SDKCONFIG": "sdkconfig.esp32",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults"
+      }
+    },
+    {
+      "name": "wt32_eth01",
+      "displayName": "WT32-ETH01 (Ethernet)",
+      "description": "WT32-ETH01 (Ethernet)",
+      "binaryDir": "build_eth",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32",
+        "SDKCONFIG": "sdkconfig.eth",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.wt32_eth01"
+      }
+    },
+    {
+      "name": "esp32_poe_iso",
+      "displayName": "Olimex ESP32-POE-ISO (Ethernet)",
+      "description": "Olimex ESP32-POE-ISO (Ethernet)",
+      "binaryDir": "build_poe_iso",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32",
+        "SDKCONFIG": "sdkconfig.poe_iso",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.esp32_poe_iso"
+      }
+    },
+    {
+      "name": "esp32s3",
+      "displayName": "ESP32-S3",
+      "description": "ESP32-S3",
+      "binaryDir": "build_esp32s3",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32s3",
+        "SDKCONFIG": "sdkconfig.esp32s3",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.esp32s3"
+      }
+    },
+    {
+      "name": "esp32c5",
+      "displayName": "ESP32-C5",
+      "description": "ESP32-C5",
+      "binaryDir": "build_esp32c5",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32c5",
+        "SDKCONFIG": "sdkconfig.esp32c5",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.esp32c5"
+      }
+    },
+    {
+      "name": "esp32c6",
+      "displayName": "ESP32-C6",
+      "description": "ESP32-C6",
+      "binaryDir": "build_esp32c6",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32c6",
+        "SDKCONFIG": "sdkconfig.esp32c6",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.esp32c6"
+      }
+    },
+    {
+      "name": "esp32c3",
+      "displayName": "ESP32-C3",
+      "description": "ESP32-C3",
+      "binaryDir": "build_esp32c3",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32c3",
+        "SDKCONFIG": "sdkconfig.esp32c3",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.esp32c3"
+      }
+    },
+    {
+      "name": "p4_nano_wifi6_db",
+      "displayName": "Waveshare ESP32-P4-NANO-WIFI6-DB (Ethernet)",
+      "description": "Waveshare ESP32-P4-NANO-WIFI6-DB (Ethernet)",
+      "binaryDir": "build_p4_nano",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32p4",
+        "SDKCONFIG": "sdkconfig.p4_nano",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.p4_nano_wifi6_db"
+      }
+    },
+    {
+      "name": "esp32_s3_eth",
+      "displayName": "Waveshare ESP32-S3-ETH (Ethernet)",
+      "description": "Waveshare ESP32-S3-ETH (Ethernet)",
+      "binaryDir": "build_s3_eth",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32s3",
+        "SDKCONFIG": "sdkconfig.s3_eth",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.esp32_s3_eth"
+      }
+    },
+    {
+      "name": "default",
+      "displayName": "Default (./sdkconfig, ./build)",
+      "description": "Whatever target ./sdkconfig is set to, like idf.py without options",
+      "binaryDir": "build"
+    }
+  ]
+}

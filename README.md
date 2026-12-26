@@ -142,6 +142,10 @@ idf.py build
 idf.py flash monitor
 ```
 
+### VS Code
+
+With the ESP-IDF extension, run "ESP-IDF: Select Project Configuration" from the command palette and pick the board. This sets the chip, the options and a separate build directory for it. Then build, flash and monitor as usual.
+
 ### Waveshare ESP32-P4-NANO-WIFI6-DB
 
 ```bash

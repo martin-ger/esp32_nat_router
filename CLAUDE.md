@@ -21,7 +21,7 @@ idf.py -B build_eth -D SDKCONFIG=sdkconfig.eth \
 ./build_all_targets.sh             # all 9 variants, clean builds, copies to firmware_*/
 ```
 
-- Variants: `esp32`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6` (no Ethernet) and, with Ethernet as the default uplink, `wt32_eth01`, `esp32_poe_iso` (chip esp32), `p4_nano_wifi6_db` (chip esp32p4 with an ESP32-C5 as WiFi co-processor), `esp32_s3_eth` (chip esp32s3, W5500). Each has its own `build_<x>/` dir and `sdkconfig.<x>` file; the mapping is in `build_all_targets.sh`.
+- Variants: `esp32`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6` (no Ethernet) and, with Ethernet as the default uplink, `wt32_eth01`, `esp32_poe_iso` (chip esp32), `p4_nano_wifi6_db` (chip esp32p4 with an ESP32-C5 as WiFi co-processor), `esp32_s3_eth` (chip esp32s3, W5500). Each has its own `build_<x>/` dir and `sdkconfig.<x>` file; the mapping is in `build_all_targets.sh` and, for the VS Code extension, in `CMakePresets.json`; keep both in step.
 - `sdkconfig*` (except `sdkconfig.defaults*`) and `build*/` are gitignored — change defaults in `sdkconfig.defaults*`, not in generated sdkconfig files.
 - No test suite; verification is building the affected targets and testing on hardware.
 - **Flash budget:** the app must fit `ota_0` (1536 KiB, `partitions_example.csv`; 4 MiB on the P4 and S3-ETH boards, `partitions_16mb.csv`). C3/C5 are close to the limit; the build script warns above 95%. Check `idf.py size-components` when adding code.
