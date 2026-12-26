@@ -41,7 +41,7 @@ This firmware can do the job of the first three itself, see [Operating Modes](#o
 - **WPA2-Enterprise Support**: Connect to corporate networks (PEAP, TTLS, TLS) and convert them to WPA2-PSK
 - **5 GHz WiFi**: Dual-band support on ESP32-C5 with configurable band preference (auto/2.4 GHz/5 GHz)
 - **Router or Bridge**: Choose at runtime what each interface is used for: WiFi or Ethernet as uplink, Ethernet as LAN, or a transparent bridge (repeater, Ethernet access point, WiFi-to-Ethernet adapter). See [Operating Modes](#operating-modes)
-- **Ethernet Support**: WT32-ETH01 (LAN8720), Waveshare ESP32-P4-NANO-WIFI6-DB (IP101, ESP32-C5 co-processor, 2.4 or 5 GHz AP) and Waveshare ESP32-S3-ETH (W5500)
+- **Ethernet Support**: WT32-ETH01 (LAN8720), WT32-ETH01 EVO (ESP32-C3 with DM9051), Waveshare ESP32-P4-NANO-WIFI6-DB (IP101, ESP32-C5 co-processor, 2.4 or 5 GHz AP) and Waveshare ESP32-S3-ETH (W5500)
 - **Web Interface**: Web UI with password protection for easy configuration
 - **Serial Console**: Full CLI for advanced configuration
 - **SSH Console**: Network-accessible CLI via SSH (encrypted connection, per-interface binding)
@@ -176,7 +176,19 @@ idf.py -B build_s3_eth -D SDKCONFIG=sdkconfig.s3_eth -D IDF_TARGET=esp32s3 \
 idf.py -B build_s3_eth -D SDKCONFIG=sdkconfig.s3_eth flash monitor
 ```
 
-Other boards with a W5500 work too: set the pins under "Ethernet interface" in `menuconfig`.
+### WT32-ETH01 EVO
+
+```bash
+idf.py -B build_eth_evo -D SDKCONFIG=sdkconfig.eth_evo -D IDF_TARGET=esp32c3 \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32c3;sdkconfig.defaults.wt32_eth01_evo" build
+idf.py -B build_eth_evo -D SDKCONFIG=sdkconfig.eth_evo flash monitor
+```
+
+The console is on UART0 (115200 baud), not on USB. The BOOT pin (GPIO9) is the chip select of the Ethernet chip, so the factory reset by button isn't available; use the `factory_reset` command. GPIO 3 and 6-10 are taken by Ethernet: don't use them for an LED or OLED display (the OLED default SCL is GPIO6, change it with `set_oled_gpio`).
+
+### Other boards with SPI Ethernet
+
+Other boards with a W5500 or DM9051 work too: set the pins under "Ethernet interface" in `menuconfig`.
 
 See the [Building](https://github.com/martin-ger/esp32_nat_router/wiki/Building) wiki page for PlatformIO, WT32-ETH01, and multi-target build instructions.
 

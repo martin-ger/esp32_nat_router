@@ -1,0 +1,25 @@
+# WT32-ETH01 EVO: ESP32-C3 with DM9051 Ethernet on SPI, 4 MB flash
+# Use with: idf.py -B build_eth_evo -D SDKCONFIG="sdkconfig.eth_evo" -D IDF_TARGET=esp32c3 -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32c3;sdkconfig.defaults.wt32_eth01_evo" build
+
+# Console on UART0 (TXD/RXD header pins)
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# DM9051 wiring. The chip select is also the C3's BOOT pin, so there is no
+# factory reset button on this board.
+CONFIG_ETH_INTERFACE=y
+CONFIG_ETH_PHY_TYPE_DM9051=y
+CONFIG_ETH_SPI_MISO_GPIO=3
+CONFIG_ETH_SPI_MOSI_GPIO=10
+CONFIG_ETH_SPI_SCLK_GPIO=7
+CONFIG_ETH_SPI_CS_GPIO=9
+CONFIG_ETH_SPI_INT_GPIO=8
+CONFIG_ETH_PHY_RESET_GPIO=6
+
+# The bridge sends from several tasks
+CONFIG_ETH_TRANSMIT_MUTEX=y
+
+# Reduce static log level to save flash space
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL=2

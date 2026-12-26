@@ -106,6 +106,17 @@
       }
     },
     {
+      "name": "wt32_eth01_evo",
+      "displayName": "WT32-ETH01 EVO (Ethernet)",
+      "description": "WT32-ETH01 EVO (Ethernet)",
+      "binaryDir": "build_eth_evo",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32c3",
+        "SDKCONFIG": "sdkconfig.eth_evo",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.esp32c3;sdkconfig.defaults.wt32_eth01_evo"
+      }
+    },
+    {
       "name": "default",
       "displayName": "Default (./sdkconfig, ./build)",
       "description": "Whatever target ./sdkconfig is set to, like idf.py without options",

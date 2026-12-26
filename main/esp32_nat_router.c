@@ -45,8 +45,11 @@
 #include "esp_mac.h"
 #if CONFIG_ETH_INTERFACE
 #include "esp_eth.h"
-#if CONFIG_ETH_PHY_TYPE_W5500
+#if CONFIG_ETH_USES_SPI
 #include "driver/spi_master.h"
+#endif
+#if CONFIG_ETH_PHY_TYPE_DM9051
+#include "dm9051_spi.h"
 #endif
 #endif
 
@@ -377,6 +380,21 @@ static void initialize_console(void)
 #else
 #define BOOT_BUTTON_GPIO      0
 #endif
+// The button can't be used where its GPIO belongs to the Ethernet interface: GPIO0 is the
+// ETH clock on WT32-ETH01, GPIO35 is RMII TXD1 on the ESP32-P4, GPIO9 is the DM9051 chip
+// select on WT32-ETH01 EVO.
+#if CONFIG_ETH_USES_EMAC
+#define HAS_BOOT_BUTTON       0
+#elif CONFIG_ETH_USES_SPI
+#define HAS_BOOT_BUTTON       (CONFIG_ETH_SPI_MISO_GPIO != BOOT_BUTTON_GPIO && \
+                               CONFIG_ETH_SPI_MOSI_GPIO != BOOT_BUTTON_GPIO && \
+                               CONFIG_ETH_SPI_SCLK_GPIO != BOOT_BUTTON_GPIO && \
+                               CONFIG_ETH_SPI_CS_GPIO != BOOT_BUTTON_GPIO && \
+                               CONFIG_ETH_SPI_INT_GPIO != BOOT_BUTTON_GPIO && \
+                               CONFIG_ETH_PHY_RESET_GPIO != BOOT_BUTTON_GPIO)
+#else
+#define HAS_BOOT_BUTTON       1
+#endif
 #define FACTORY_RESET_HOLD_MS 5000
 #define POLL_INTERVAL_MS      50
 #define BRIDGE_RECOVERY_S     120   // Bridge without uplink: restart as router
@@ -387,9 +405,8 @@ static bool uplink_linked = false;
 
 void * led_status_thread(void * p)
 {
-#if !CONFIG_ETH_USES_EMAC
-    // Init boot button for factory reset detection. Not on boards with the internal Ethernet
-    // MAC: GPIO0 is the ETH clock on WT32-ETH01, GPIO35 is RMII TXD1 on the ESP32-P4.
+#if HAS_BOOT_BUTTON
+    // Init boot button for factory reset detection
     gpio_reset_pin(BOOT_BUTTON_GPIO);
     gpio_set_direction(BOOT_BUTTON_GPIO, GPIO_MODE_INPUT);
     gpio_set_pull_mode(BOOT_BUTTON_GPIO, GPIO_PULLUP_ONLY);
@@ -426,7 +443,7 @@ void * led_status_thread(void * p)
                 led_strip_status_update();
             }
 
-#if !CONFIG_ETH_USES_EMAC
+#if HAS_BOOT_BUTTON
             if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
                 held_ms += POLL_INTERVAL_MS;
                 // Rapid LED toggle for visual feedback during hold
@@ -958,11 +975,11 @@ static wifi_auth_mode_t get_ap_authmode(void)
  * esp_eth_start() brings it up. */
 static void eth_init(bool bridged)
 {
-#if CONFIG_ETH_PHY_TYPE_W5500
+#if CONFIG_ETH_USES_SPI
     spi_bus_config_t bus_cfg = {
-        .miso_io_num = CONFIG_ETH_W5500_MISO_GPIO,
-        .mosi_io_num = CONFIG_ETH_W5500_MOSI_GPIO,
-        .sclk_io_num = CONFIG_ETH_W5500_SCLK_GPIO,
+        .miso_io_num = CONFIG_ETH_SPI_MISO_GPIO,
+        .mosi_io_num = CONFIG_ETH_SPI_MOSI_GPIO,
+        .sclk_io_num = CONFIG_ETH_SPI_SCLK_GPIO,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
     };
@@ -970,29 +987,40 @@ static void eth_init(bool bridged)
 
     spi_device_interface_config_t dev_cfg = {
         .mode = 0,
-        .clock_speed_hz = CONFIG_ETH_W5500_CLOCK_MHZ * 1000 * 1000,
-        .spics_io_num = CONFIG_ETH_W5500_CS_GPIO,
+        .clock_speed_hz = CONFIG_ETH_SPI_CLOCK_MHZ * 1000 * 1000,
+        .spics_io_num = CONFIG_ETH_SPI_CS_GPIO,
         .queue_size = 20,
     };
-    eth_w5500_config_t w5500_config = ETH_W5500_DEFAULT_CONFIG(SPI2_HOST, &dev_cfg);
-    w5500_config.int_gpio_num = CONFIG_ETH_W5500_INT_GPIO;
-#if CONFIG_ETH_W5500_INT_GPIO >= 0
+#if CONFIG_ETH_PHY_TYPE_DM9051
+    eth_dm9051_config_t spi_eth_config = ETH_DM9051_DEFAULT_CONFIG(SPI2_HOST, &dev_cfg);
+    dm9051_spi_install(&spi_eth_config);
+#else
+    eth_w5500_config_t spi_eth_config = ETH_W5500_DEFAULT_CONFIG(SPI2_HOST, &dev_cfg);
+#endif
+    spi_eth_config.int_gpio_num = CONFIG_ETH_SPI_INT_GPIO;
+#if CONFIG_ETH_SPI_INT_GPIO >= 0
     esp_err_t isr_err = gpio_install_isr_service(0);
     if (isr_err != ESP_ERR_INVALID_STATE) {  // Already installed is fine
         ESP_ERROR_CHECK(isr_err);
     }
 #else
-    w5500_config.poll_period_ms = CONFIG_ETH_W5500_POLL_MS;
+    spi_eth_config.poll_period_ms = CONFIG_ETH_SPI_POLL_MS;
 #endif
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
     if (bridged) {
         mac_config.rx_task_stack_size = 6144;   // Forwards, filters and captures frames
     }
-    esp_eth_mac_t *eth_mac = esp_eth_mac_new_w5500(&w5500_config, &mac_config);
 
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
     phy_config.reset_gpio_num = CONFIG_ETH_PHY_RESET_GPIO;
+#if CONFIG_ETH_PHY_TYPE_DM9051
+    phy_config.phy_addr = 1;    // Internal PHY, fixed address
+    esp_eth_mac_t *eth_mac = esp_eth_mac_new_dm9051(&spi_eth_config, &mac_config);
+    esp_eth_phy_t *phy = esp_eth_phy_new_dm9051(&phy_config);
+#else
+    esp_eth_mac_t *eth_mac = esp_eth_mac_new_w5500(&spi_eth_config, &mac_config);
     esp_eth_phy_t *phy = esp_eth_phy_new_w5500(&phy_config);
+#endif
 #else
     // Power on the PHY before EMAC init (e.g. GPIO16 on WT32-ETH01)
 #if CONFIG_ETH_PHY_POWER_GPIO >= 0
@@ -1035,12 +1063,18 @@ static void eth_init(bool bridged)
         ESP_LOGE(TAG, "Ethernet driver install failed: %s", esp_err_to_name(err));
         eth_handle = NULL;
     }
-#if CONFIG_ETH_PHY_TYPE_W5500
+#if CONFIG_ETH_USES_SPI
     if (eth_handle != NULL) {
-        // The W5500 has no address of its own
+        // The W5500 has no address of its own, the DM9051 only with an EEPROM
         uint8_t eth_addr[6];
         ESP_ERROR_CHECK(esp_read_mac(eth_addr, ESP_MAC_ETH));
         ESP_ERROR_CHECK(esp_eth_ioctl(eth_handle, ETH_CMD_S_MAC_ADDR, eth_addr));
+#if CONFIG_ETH_PHY_TYPE_DM9051
+        // Frames arrive faster than SPI takes them: have the switch pause instead of
+        // overflowing the 13 KB receive buffer. The driver reads the flag as uint32_t.
+        uint32_t flow_ctrl = true;
+        ESP_ERROR_CHECK(esp_eth_ioctl(eth_handle, ETH_CMD_S_FLOW_CTRL, &flow_ctrl));
+#endif
     }
 #endif
 

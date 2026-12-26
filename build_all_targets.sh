@@ -6,7 +6,7 @@
 set -e  # Exit on any error
 
 # Build targets in order. CMakePresets.json has the same targets for VS Code.
-BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3" "p4_nano_wifi6_db" "esp32_s3_eth")
+BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3" "p4_nano_wifi6_db" "esp32_s3_eth" "wt32_eth01_evo")
 
 # Target descriptions
 declare -A TARGET_DESC=(
@@ -19,6 +19,7 @@ declare -A TARGET_DESC=(
     ["esp32_poe_iso"]="Olimex ESP32-POE-ISO (Ethernet)"
     ["p4_nano_wifi6_db"]="Waveshare ESP32-P4-NANO-WIFI6-DB (Ethernet)"
     ["esp32_s3_eth"]="Waveshare ESP32-S3-ETH (Ethernet)"
+    ["wt32_eth01_evo"]="WT32-ETH01 EVO (Ethernet)"
 )
 
 # IDF chip target for each build target
@@ -32,13 +33,15 @@ declare -A TARGET_CHIP=(
     ["esp32_poe_iso"]="esp32"
     ["p4_nano_wifi6_db"]="esp32p4"
     ["esp32_s3_eth"]="esp32s3"
+    ["wt32_eth01_evo"]="esp32c3"
 )
 
 # Extra sdkconfig defaults (semicolon-separated).
 # ESP-IDF automatically applies sdkconfig.defaults.<IDF_TARGET> on top of every
 # file listed here, so the chip targets would work with plain sdkconfig.defaults.
-# The board variants (wt32_eth01, esp32_poe_iso, p4_nano_wifi6_db, esp32_s3_eth) are not chip names and need
-# their files listed explicitly; the chip entries are spelled out for clarity.
+# The board variants (wt32_eth01, esp32_poe_iso, p4_nano_wifi6_db, esp32_s3_eth,
+# wt32_eth01_evo) are not chip names and need their files listed explicitly;
+# the chip entries are spelled out for clarity.
 declare -A TARGET_SDKCONFIG=(
     ["esp32"]="sdkconfig.defaults"
     ["esp32s3"]="sdkconfig.defaults;sdkconfig.defaults.esp32s3"
@@ -49,6 +52,7 @@ declare -A TARGET_SDKCONFIG=(
     ["esp32_poe_iso"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.esp32_poe_iso"
     ["p4_nano_wifi6_db"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.p4_nano_wifi6_db"
     ["esp32_s3_eth"]="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.esp32_s3_eth"
+    ["wt32_eth01_evo"]="sdkconfig.defaults;sdkconfig.defaults.esp32c3;sdkconfig.defaults.wt32_eth01_evo"
 )
 
 # Per-target build directory and sdkconfig, so a stale config from the previous
@@ -63,6 +67,7 @@ declare -A TARGET_BUILD_DIR=(
     ["esp32_poe_iso"]="build_poe_iso"
     ["p4_nano_wifi6_db"]="build_p4_nano"
     ["esp32_s3_eth"]="build_s3_eth"
+    ["wt32_eth01_evo"]="build_eth_evo"
 )
 
 declare -A TARGET_SDKCONFIG_FILE=(
@@ -75,6 +80,7 @@ declare -A TARGET_SDKCONFIG_FILE=(
     ["esp32_poe_iso"]="sdkconfig.poe_iso"
     ["p4_nano_wifi6_db"]="sdkconfig.p4_nano"
     ["esp32_s3_eth"]="sdkconfig.s3_eth"
+    ["wt32_eth01_evo"]="sdkconfig.eth_evo"
 )
 
 # Warn when the app leaves almost no room in its OTA slot.

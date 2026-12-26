@@ -20,6 +20,7 @@ idf_component_register(SRCS "esp32_nat_router.c"
                             "net_roles.c"
                             "net_bridge.c"
                             "led_strip_status.c"
+                            "dm9051_spi.c"
                     INCLUDE_DIRS "."
                     PRIV_REQUIRES ${main_priv_requires})
 target_compile_options(__idf_main PRIVATE -O2)

@@ -49,49 +49,58 @@ menu "Ethernet interface"
             bool "W5500 on SPI"
             select ETH_USE_SPI_ETHERNET
             select ETH_SPI_ETHERNET_W5500
+        config ETH_PHY_TYPE_DM9051
+            bool "DM9051 on SPI"
+            select ETH_USE_SPI_ETHERNET
+            select ETH_SPI_ETHERNET_DM9051
     endchoice
+
+    config ETH_USES_SPI
+        bool
+        default y
+        depends on ETH_PHY_TYPE_W5500 || ETH_PHY_TYPE_DM9051
 
     config ETH_USES_EMAC
         bool
         default y
-        depends on ETH_INTERFACE && !ETH_PHY_TYPE_W5500
+        depends on ETH_INTERFACE && !ETH_USES_SPI
 
-    config ETH_W5500_MISO_GPIO
-        int "W5500 MISO GPIO"
+    config ETH_SPI_MISO_GPIO
+        int "Ethernet SPI MISO GPIO"
         default 12
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
-    config ETH_W5500_MOSI_GPIO
-        int "W5500 MOSI GPIO"
+    config ETH_SPI_MOSI_GPIO
+        int "Ethernet SPI MOSI GPIO"
         default 11
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
-    config ETH_W5500_SCLK_GPIO
-        int "W5500 SCLK GPIO"
+    config ETH_SPI_SCLK_GPIO
+        int "Ethernet SPI SCLK GPIO"
         default 13
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
-    config ETH_W5500_CS_GPIO
-        int "W5500 CS GPIO"
+    config ETH_SPI_CS_GPIO
+        int "Ethernet SPI CS GPIO"
         default 14
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
-    config ETH_W5500_INT_GPIO
-        int "W5500 interrupt GPIO (-1 = poll)"
+    config ETH_SPI_INT_GPIO
+        int "Ethernet SPI interrupt GPIO (-1 = poll)"
         default -1
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
-    config ETH_W5500_POLL_MS
-        int "W5500 polling period (ms), used without interrupt GPIO"
+    config ETH_SPI_POLL_MS
+        int "Ethernet SPI polling period (ms), used without interrupt GPIO"
         default 2
         range 1 100
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
-    config ETH_W5500_CLOCK_MHZ
-        int "W5500 SPI clock (MHz)"
+    config ETH_SPI_CLOCK_MHZ
+        int "Ethernet SPI clock (MHz)"
         default 40
         range 1 80
-        depends on ETH_PHY_TYPE_W5500
+        depends on ETH_USES_SPI
 
     config ETH_MDC_GPIO
         int "ETH MDC GPIO"
@@ -114,11 +123,11 @@ menu "Ethernet interface"
         depends on ETH_USES_EMAC
 
     config ETH_PHY_RESET_GPIO
-        int "PHY / W5500 hardware reset GPIO (-1 for none)"
+        int "PHY / SPI chip hardware reset GPIO (-1 for none)"
         default -1
         depends on ETH_INTERFACE
         help
-            GPIO wired to the active-low reset input of the PHY or W5500. Boards that
+            GPIO wired to the active-low reset input of the PHY or SPI chip. Boards that
             only switch the PHY supply or oscillator use the power GPIO instead.
 
     config ETH_RMII_CLK_OUTPUT_GPIO

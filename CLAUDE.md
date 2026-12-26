@@ -18,13 +18,13 @@ idf.py flash monitor
 idf.py -B build_eth -D SDKCONFIG=sdkconfig.eth \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.wt32_eth01" build
 
-./build_all_targets.sh             # all 9 variants, clean builds, copies to firmware_*/
+./build_all_targets.sh             # all 10 variants, clean builds, copies to firmware_*/
 ```
 
-- Variants: `esp32`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6` (no Ethernet) and, with Ethernet as the default uplink, `wt32_eth01`, `esp32_poe_iso` (chip esp32), `p4_nano_wifi6_db` (chip esp32p4 with an ESP32-C5 as WiFi co-processor), `esp32_s3_eth` (chip esp32s3, W5500). Each has its own `build_<x>/` dir and `sdkconfig.<x>` file; the mapping is in `build_all_targets.sh` and, for the VS Code extension, in `CMakePresets.json`; keep both in step.
+- Variants: `esp32`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6` (no Ethernet) and, with Ethernet as the default uplink, `wt32_eth01`, `esp32_poe_iso` (chip esp32), `p4_nano_wifi6_db` (chip esp32p4 with an ESP32-C5 as WiFi co-processor), `esp32_s3_eth` (chip esp32s3, W5500), `wt32_eth01_evo` (chip esp32c3, DM9051). Each has its own `build_<x>/` dir and `sdkconfig.<x>` file; the mapping is in `build_all_targets.sh` and, for the VS Code extension, in `CMakePresets.json`; keep both in step.
 - `sdkconfig*` (except `sdkconfig.defaults*`) and `build*/` are gitignored — change defaults in `sdkconfig.defaults*`, not in generated sdkconfig files.
 - No test suite; verification is building the affected targets and testing on hardware.
-- **Flash budget:** the app must fit `ota_0` (1536 KiB, `partitions_example.csv`; 4 MiB on the P4 and S3-ETH boards, `partitions_16mb.csv`). C3/C5 are close to the limit; the build script warns above 95%. Check `idf.py size-components` when adding code.
+- **Flash budget:** the app must fit `ota_0` (1536 KiB, `partitions_example.csv`; 4 MiB on the P4 and S3-ETH boards, `partitions_16mb.csv`). C3/C5 and the WT32-ETH01 EVO are close to the limit; the build script warns above 95%. Check `idf.py size-components` when adding code.
 
 ## Releases
 
@@ -45,7 +45,7 @@ idf.py -B build_eth -D SDKCONFIG=sdkconfig.eth \
 - `esp_nat_bridge.py` — MCP server (fastmcp + asyncssh) that drives the router through the remote console (one SSH exec per command) and **parses console output with regexes**. If you change the text of a console command's output, update the bridge too.
 
 ### Build-time configuration
-- `CONFIG_ETH_INTERFACE` (Kconfig `main/Kconfig.projbuild`): the board has Ethernet (LAN87xx/IP101 on the internal MAC, or W5500 over SPI). `CONFIG_DEFAULT_WAN_*` only sets the role after a factory reset. Without Ethernet, `eth_role` is a constant so the compiler drops those branches.
+- `CONFIG_ETH_INTERFACE` (Kconfig `main/Kconfig.projbuild`): the board has Ethernet (LAN87xx/IP101 on the internal MAC, or W5500/DM9051 over SPI). `CONFIG_DEFAULT_WAN_*` only sets the role after a factory reset. Without Ethernet, `eth_role` is a constant so the compiler drops those branches.
 - Don't add per-target behaviour: which interface does what is decided at runtime, see below.
 - ESP32-P4 has no radio: `esp_wifi_*` calls go through `esp_wifi_remote`/`esp_hosted` (SDIO) to the co-processor. The `esp_hosted` version in `main/idf_component.yml` is pinned to the co-processor firmware (README, P4 build); change both together. esp_hosted 3.x holds back received frames unless the default WiFi netifs exist, so `net_bridge.c` installs its own channel (`take_hosted_channel()`).
 - Per-chip differences use `CONFIG_IDF_TARGET_*` (e.g. mDNS not on C5); 5 GHz support is `WIFI_HAS_5GHZ` (C5 as main chip or as co-processor).

@@ -21,6 +21,8 @@ extern "C" {
 #define ETH_PHY_NAME "IP101"
 #elif CONFIG_ETH_PHY_TYPE_W5500
 #define ETH_PHY_NAME "W5500"
+#elif CONFIG_ETH_PHY_TYPE_DM9051
+#define ETH_PHY_NAME "DM9051"
 #else
 #define ETH_PHY_NAME "LAN8720"
 #endif
