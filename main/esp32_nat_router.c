@@ -109,7 +109,7 @@ char wifi_country_code[3] = "01";
 uint8_t ap_authmode = 0;
 
 #if CONFIG_ETH_UPLINK
-// AP WiFi channel (0 = auto, 1-13 = fixed channel; ETH_UPLINK only)
+// AP WiFi channel (0 = auto, otherwise a fixed channel; ETH_UPLINK only)
 uint8_t ap_channel = 0;
 #endif
 
@@ -121,7 +121,7 @@ int32_t use_cert_bundle = 0;     // 0=off, 1=on
 int32_t disable_time_check = 0;  // 0=off, 1=on
 #endif
 
-#if WIFI_HAS_5GHZ
+#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
 // STA band preference (0=auto, 1=2.4GHz, 2=5GHz)
 uint8_t sta_band = STA_BAND_AUTO;
 #endif
@@ -352,9 +352,11 @@ static void initialize_console(void)
 #endif
 }
 
-// BOOT button GPIO: GPIO28 on ESP32-C5 board, GPIO9 on C3/C2/C6, GPIO0 on ESP32/S2/S3
+// BOOT button GPIO: GPIO28 on ESP32-C5 board, GPIO35 on P4, GPIO9 on C3/C2/C6, GPIO0 on ESP32/S2/S3
 #if defined(CONFIG_IDF_TARGET_ESP32C5)
 #define BOOT_BUTTON_GPIO      28
+#elif defined(CONFIG_IDF_TARGET_ESP32P4)
+#define BOOT_BUTTON_GPIO      35
 #elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C2) || defined(CONFIG_IDF_TARGET_ESP32C6)
 #define BOOT_BUTTON_GPIO      9
 #else
@@ -366,7 +368,8 @@ static void initialize_console(void)
 void * led_status_thread(void * p)
 {
 #if !CONFIG_ETH_UPLINK
-    // Init boot button for factory reset detection (GPIO0 used by ETH clock on WT32-ETH01)
+    // Init boot button for factory reset detection (GPIO0 is the ETH clock on WT32-ETH01,
+    // GPIO35 is RMII TXD1 on the ESP32-P4)
     gpio_reset_pin(BOOT_BUTTON_GPIO);
     gpio_set_direction(BOOT_BUTTON_GPIO, GPIO_MODE_INPUT);
     gpio_set_pull_mode(BOOT_BUTTON_GPIO, GPIO_PULLUP_ONLY);
@@ -849,11 +852,44 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
 }
 #endif
 
+#if CONFIG_ETH_UPLINK
+/* Start the AP and move it to the configured 5 GHz channel, if any.
+ *
+ * A 5 GHz channel can't be part of the AP config: before the start,
+ * esp_wifi_set_config() silently replaces it with channel 1. The AP therefore
+ * starts on 2.4 GHz, where it also stays if the channel can't be used. */
+static esp_err_t ap_wifi_start(void)
+{
+    esp_err_t err = esp_wifi_start();
+#if WIFI_HAS_5GHZ
+    if (err == ESP_OK && ap_channel > 14) {
+        /* The world-safe domain "01" does not allow an AP on 5 GHz */
+        if (strcmp(wifi_country_code, "01") == 0) {
+            ESP_LOGW(TAG, "AP channel %d needs a country code (set_wifi_country), using auto", ap_channel);
+            return ESP_OK;
+        }
+        uint8_t actual = 0;
+        wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+        esp_err_t ch_err = esp_wifi_set_country_code(wifi_country_code, true);
+        if (ch_err == ESP_OK) ch_err = esp_wifi_set_channel(ap_channel, WIFI_SECOND_CHAN_NONE);
+        if (ch_err == ESP_OK) ch_err = esp_wifi_get_channel(&actual, &second);
+        if (ch_err == ESP_OK && actual == ap_channel) {
+            ESP_LOGI(TAG, "AP running on channel %d (5 GHz)", actual);
+        } else {
+            ESP_LOGW(TAG, "AP channel %d not available with country code %s (0x%x), using auto",
+                     ap_channel, wifi_country_code, ch_err);
+        }
+    }
+#endif
+    return err;
+}
+#endif
+
 void ap_set_enabled(bool enabled)
 {
 #if CONFIG_ETH_UPLINK
     if (enabled) {
-        esp_wifi_start();
+        ap_wifi_start();
         if (ap_nat_enabled) {
             ip_napt_enable(my_ap_ip, 1);
             /* Portmaps restored while NAPT was off were dropped; re-add them */
@@ -904,7 +940,7 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     // --- Ethernet uplink ---
-    // Power on LAN8720 PHY via GPIO16 before EMAC init (WT32-ETH01)
+    // Power on the PHY before EMAC init (e.g. GPIO16 on WT32-ETH01)
 #if CONFIG_ETH_PHY_POWER_GPIO >= 0
     gpio_config_t phy_power_cfg = {
         .pin_bit_mask = (1ULL << CONFIG_ETH_PHY_POWER_GPIO),
@@ -927,9 +963,12 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
 
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
     phy_config.phy_addr = CONFIG_ETH_PHY_ADDR;
-    // phy_config.reset_gpio_num = CONFIG_ETH_PHY_POWER_GPIO;
-    phy_config.reset_gpio_num = -1;  // Don't use PHY reset - we handle power via GPIO above
+    phy_config.reset_gpio_num = CONFIG_ETH_PHY_RESET_GPIO;  // -1 on boards that only have the power GPIO above
+#if CONFIG_ETH_PHY_TYPE_IP101
+    esp_eth_phy_t *phy = esp_eth_phy_new_ip101(&phy_config);
+#else
     esp_eth_phy_t *phy = esp_eth_phy_new_lan87xx(&phy_config);
+#endif
 
     esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
     ESP_ERROR_CHECK(esp_eth_driver_install(&config, &eth_handle));
@@ -985,7 +1024,7 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
 
     wifi_config_t ap_config = {
         .ap = {
-            .channel = ap_channel,
+            .channel = ap_channel <= 14 ? ap_channel : 0,  // 5 GHz: see ap_wifi_start()
             .authmode = get_ap_authmode(),
             .ssid_hidden = ap_ssid_hidden,
             .max_connection = AP_MAX_CONNECTIONS,
@@ -1017,7 +1056,7 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
     esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dnsserver);
 
     if (!ap_disabled) {
-        ESP_ERROR_CHECK(esp_wifi_start());
+        ESP_ERROR_CHECK(ap_wifi_start());
     } else {
         ESP_LOGI(TAG, "AP interface disabled at boot");
     }
@@ -1528,7 +1567,7 @@ void app_main(void)
     // Load AP channel setting from NVS (default 0 = auto)
     int channel_setting = 0;
     if (get_config_param_int("ap_channel", &channel_setting) == ESP_OK) {
-        if (channel_setting >= 1 && channel_setting <= 13) ap_channel = (uint8_t)channel_setting;
+        if (ap_channel_is_valid(channel_setting)) ap_channel = (uint8_t)channel_setting;
     }
     if (ap_channel > 0) {
         ESP_LOGI(TAG, "AP WiFi channel: %d", ap_channel);
@@ -1547,7 +1586,7 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "WiFi country code: %s", wifi_country_code);
 
-#if WIFI_HAS_5GHZ
+#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
     // Load STA band preference from NVS (default 0 = auto)
     int sta_band_setting = STA_BAND_AUTO;
     if (get_config_param_int("sta_band", &sta_band_setting) == ESP_OK) {

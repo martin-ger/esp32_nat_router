@@ -24,7 +24,17 @@ menu "NAT Router Uplink"
         config WIFI_STA_UPLINK
             bool "WiFi STA"
         config ETH_UPLINK
-            bool "Ethernet (LAN8720)"
+            bool "Ethernet"
+    endchoice
+
+    choice ETH_PHY_TYPE
+        prompt "Ethernet PHY"
+        default ETH_PHY_TYPE_LAN87XX
+        depends on ETH_UPLINK
+        config ETH_PHY_TYPE_LAN87XX
+            bool "LAN87xx (LAN8720)"
+        config ETH_PHY_TYPE_IP101
+            bool "IP101"
     endchoice
 
     config ETH_MDC_GPIO
@@ -46,6 +56,14 @@ menu "NAT Router Uplink"
         int "ETH PHY power GPIO (-1 for none)"
         default 16
         depends on ETH_UPLINK
+
+    config ETH_PHY_RESET_GPIO
+        int "ETH PHY hardware reset GPIO (-1 for none)"
+        default -1
+        depends on ETH_UPLINK
+        help
+            GPIO wired to the active-low reset input of the PHY. Boards that
+            only switch the PHY supply or oscillator use the power GPIO instead.
 
     config ETH_RMII_CLK_OUTPUT_GPIO
         int "RMII clock output GPIO (-1 = input from PHY)"

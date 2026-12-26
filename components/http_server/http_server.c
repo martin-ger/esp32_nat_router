@@ -1794,7 +1794,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                     // Handle AP channel setting (ETH_UPLINK only)
                     if (httpd_query_key_value(buf, "ap_channel", param5, sizeof(param5)) == ESP_OK) {
                         int channel_val = atoi(param5);
-                        if (channel_val >= 0 && channel_val <= 13) {
+                        if (ap_channel_is_valid(channel_val)) {
                             set_config_param_int("ap_channel", channel_val);
                             ap_channel = (uint8_t)channel_val;
                             ESP_LOGI(TAG, "AP channel set to: %d", channel_val);
@@ -2218,7 +2218,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
 #if CONFIG_ETH_UPLINK
     /* Chunk 5: ETH info */
     SEND_CHUNK(req,
-        "<h2>Uplink Settings</h2><table><tr><td>Mode:</td><td>Ethernet (LAN8720)</td></tr></table>",
+        "<h2>Uplink Settings</h2><table><tr><td>Mode:</td><td>Ethernet (" ETH_PHY_NAME ")</td></tr></table>",
         HTTPD_RESP_USE_STRLEN);
 #else
     /* Chunk 5: STA Settings */
@@ -2304,6 +2304,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
             case CHIP_ESP32C5: chip_model = "ESP32-C5"; break;
             case CHIP_ESP32C6: chip_model = "ESP32-C6"; break;
             case CHIP_ESP32H2: chip_model = "ESP32-H2"; break;
+            case CHIP_ESP32P4: chip_model = "ESP32-P4"; break;
             default:           chip_model = "Unknown"; break;
         }
         const esp_partition_t *running = esp_ota_get_running_partition();

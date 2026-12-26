@@ -12,8 +12,9 @@
 extern "C" {
 #endif
 
-/* 5 GHz band support — currently only ESP32-C5 has dual-band WiFi */
-#if defined(CONFIG_IDF_TARGET_ESP32C5)
+/* 5 GHz band support — only the ESP32-C5 has dual-band WiFi, either as the main
+ * chip or as the ESP-Hosted co-processor of an ESP32-P4 */
+#if defined(CONFIG_IDF_TARGET_ESP32C5) || defined(CONFIG_SLAVE_IDF_TARGET_ESP32C5)
 #define WIFI_HAS_5GHZ 1
 #else
 #define WIFI_HAS_5GHZ 0
@@ -61,8 +62,26 @@ extern uint8_t ap_known_only;
 extern uint8_t ap_authmode;
 
 #if CONFIG_ETH_UPLINK
-// AP WiFi channel (0 = auto, 1-13 = fixed channel; ETH_UPLINK only)
+// AP WiFi channel (0 = auto, otherwise a fixed channel; ETH_UPLINK only)
 extern uint8_t ap_channel;
+
+#if WIFI_HAS_5GHZ
+#define AP_CHANNEL_RANGE "1-13, 36-48 or 149-165"
+#else
+#define AP_CHANNEL_RANGE "1-13"
+#endif
+
+/* Channels the AP may be configured for (0 = auto). The 5 GHz DFS channels
+ * (52-144) are left out: the SoftAP has no radar detection and can't use them. */
+static inline bool ap_channel_is_valid(int ch)
+{
+    if (ch >= 0 && ch <= 13) return true;
+#if WIFI_HAS_5GHZ
+    if (ch >= 36 && ch <= 48) return ch % 4 == 0;
+    if (ch >= 149 && ch <= 165) return ch % 4 == 1;
+#endif
+    return false;
+}
 #endif
 
 #if !CONFIG_ETH_UPLINK

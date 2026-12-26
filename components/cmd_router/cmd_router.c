@@ -110,7 +110,7 @@ static void register_set_oled_gpio(void);
 #if !CONFIG_ETH_UPLINK
 static void register_scan(void);
 #endif
-#if WIFI_HAS_5GHZ
+#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
 static void register_set_sta_band(void);
 #endif
 static void register_set_vpn(void);
@@ -457,7 +457,7 @@ void register_router(void)
     register_set_ap_channel();
 #endif
     register_set_hostname();
-#if WIFI_HAS_5GHZ
+#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
     register_set_sta_band();
 #endif
     register_set_antenna();
@@ -1694,7 +1694,7 @@ static int show(int argc, char **argv)
 
         bool hide_pw = remote_console_is_capturing();
 #if CONFIG_ETH_UPLINK
-        printf("Uplink: Ethernet (LAN8720)\n");
+        printf("Uplink: Ethernet (" ETH_PHY_NAME ")\n");
 #else
         char* ssid = NULL;
         char* ent_username = NULL;
@@ -2999,8 +2999,8 @@ static int set_ap_channel_cmd(int argc, char **argv)
     }
 
     int channel_val = atoi(argv[1]);
-    if (channel_val < 0 || channel_val > 13) {
-        printf("Invalid channel. Use 0 (auto) or 1-13.\n");
+    if (!ap_channel_is_valid(channel_val)) {
+        printf("Invalid channel. Use 0 (auto) or " AP_CHANNEL_RANGE ".\n");
         return 1;
     }
 
@@ -3012,6 +3012,11 @@ static int set_ap_channel_cmd(int argc, char **argv)
         } else {
             printf("AP channel set to: %d\n", channel_val);
         }
+#if WIFI_HAS_5GHZ
+        if (channel_val > 14 && strcmp(wifi_country_code, "01") == 0) {
+            printf("5 GHz needs a country code: use 'set_wifi_country <CC>', otherwise the AP stays on auto.\n");
+        }
+#endif
         printf("Restart the device for changes to take effect.\n");
     } else {
         printf("Failed to save setting\n");
@@ -3023,7 +3028,7 @@ static void register_set_ap_channel(void)
 {
     const esp_console_cmd_t cmd = {
         .command = "set_ap_channel",
-        .help = "Set AP WiFi channel (0=auto, 1-13=fixed, requires restart)",
+        .help = "Set AP WiFi channel (0=auto, " AP_CHANNEL_RANGE "=fixed, requires restart)",
         .hint = NULL,
         .func = &set_ap_channel_cmd,
     };
@@ -3087,7 +3092,7 @@ static void register_ap(void)
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
 
-#if WIFI_HAS_5GHZ
+#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
 /* 'set_sta_band' command - set STA band preference (5 GHz capable targets) */
 static int set_sta_band_cmd(int argc, char **argv)
 {
@@ -3131,7 +3136,7 @@ static void register_set_sta_band(void)
     };
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
-#endif /* WIFI_HAS_5GHZ */
+#endif /* WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK */
 
 /**
  * @brief Format IP address with device name for /32 addresses

@@ -17,6 +17,12 @@ extern "C" {
 
 #define DEFAULT_HOSTNAME "esp32-nat-router"
 
+#if CONFIG_ETH_PHY_TYPE_IP101
+#define ETH_PHY_NAME "IP101"
+#else
+#define ETH_PHY_NAME "LAN8720"
+#endif
+
 #define PROTO_TCP 6
 #define PROTO_UDP 17
 

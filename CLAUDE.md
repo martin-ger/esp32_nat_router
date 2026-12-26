@@ -18,13 +18,13 @@ idf.py flash monitor
 idf.py -B build_eth -D SDKCONFIG=sdkconfig.eth \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.wt32_eth01" build
 
-./build_all_targets.sh             # all 7 variants, clean builds, copies to firmware_*/
+./build_all_targets.sh             # all 8 variants, clean builds, copies to firmware_*/
 ```
 
-- Variants: `esp32`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6` (WiFi uplink) and `wt32_eth01`, `esp32_poe_iso` (Ethernet uplink, chip esp32). Each has its own `build_<x>/` dir and `sdkconfig.<x>` file; the mapping is in `build_all_targets.sh`.
+- Variants: `esp32`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6` (WiFi uplink) and `wt32_eth01`, `esp32_poe_iso` (Ethernet uplink, chip esp32), `p4_nano_wifi6_db` (Ethernet uplink, chip esp32p4 with an ESP32-C5 as WiFi co-processor). Each has its own `build_<x>/` dir and `sdkconfig.<x>` file; the mapping is in `build_all_targets.sh`.
 - `sdkconfig*` (except `sdkconfig.defaults*`) and `build*/` are gitignored — change defaults in `sdkconfig.defaults*`, not in generated sdkconfig files.
 - No test suite; verification is building the affected targets and testing on hardware.
-- **Flash budget:** the app must fit `ota_0` (1536 KiB, `partitions_example.csv`). C3/C5 are close to the limit; the build script warns above 95%. Check `idf.py size-components` when adding code.
+- **Flash budget:** the app must fit `ota_0` (1536 KiB, `partitions_example.csv`; 4 MiB on the P4 board, `partitions_16mb.csv`). C3/C5 are close to the limit; the build script warns above 95%. Check `idf.py size-components` when adding code.
 
 ## Releases
 
@@ -46,7 +46,8 @@ idf.py -B build_eth -D SDKCONFIG=sdkconfig.eth \
 
 ### Build-time configuration
 - `CONFIG_ETH_UPLINK` vs `CONFIG_WIFI_STA_UPLINK` (Kconfig `main/Kconfig.projbuild`) selects the uplink; code uses `#if CONFIG_ETH_UPLINK` with `ethNetif` vs `wifiSTA`. Changes to uplink handling must compile in both modes.
-- Per-chip differences use `CONFIG_IDF_TARGET_*` (e.g. 5 GHz band selection only on C5, mDNS not on C5).
+- ESP32-P4 has no radio: `esp_wifi_*` calls go through `esp_wifi_remote`/`esp_hosted` (SDIO) to the co-processor. The `esp_hosted` version in `main/idf_component.yml` is pinned to the co-processor firmware; change both together.
+- Per-chip differences use `CONFIG_IDF_TARGET_*` (e.g. mDNS not on C5); 5 GHz support is `WIFI_HAS_5GHZ` (C5 as main chip or as co-processor).
 
 ### Configuration storage
 - All settings live in NVS namespace `esp32_nat` (`PARAM_NAMESPACE`). Keys are ≤15 chars.

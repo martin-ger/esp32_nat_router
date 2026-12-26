@@ -62,8 +62,15 @@ setTimeout(\"location.href = '/'\", 10000);\
 /* AP Settings section - uses %s for: ap_ssid, ap_ip, ap_hostname, ap_dns, ap_mac, ap_en_checked, open_checked, hidden_checked */
 /* ETH_UPLINK builds add an extra %d for ap_channel */
 #if CONFIG_ETH_UPLINK
+#if WIFI_HAS_5GHZ
+#define CONFIG_AP_CHANNEL_ATTR "max='165'"
+#define CONFIG_AP_CHANNEL_HINT "0 = auto, 2.4 GHz: 1-13, 5 GHz: 36-48, 149-165 in steps of 4; 5 GHz needs a country code, see set_wifi_country"
+#else
+#define CONFIG_AP_CHANNEL_ATTR "max='13'"
+#define CONFIG_AP_CHANNEL_HINT "0 = auto"
+#endif
 #define CONFIG_CHUNK_AP_CHANNEL_ROW \
-"<tr><td>Channel</td><td><input type='number' name='ap_channel' min='0' max='13' value='%d' style='width:4em'/> <span style='color:#888;font-size:0.85rem;'>(0 = auto)</span></td></tr>"
+"<tr><td>Channel</td><td><input type='number' name='ap_channel' min='0' " CONFIG_AP_CHANNEL_ATTR " value='%d' style='width:4em'/> <span style='color:#888;font-size:0.85rem;'>(" CONFIG_AP_CHANNEL_HINT ")</span></td></tr>"
 #else
 #define CONFIG_CHUNK_AP_CHANNEL_ROW ""
 #endif

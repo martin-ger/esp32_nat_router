@@ -1,6 +1,17 @@
 dependencies:
   esp_wireguard:
     git: https://github.com/martin-ger/esp_wireguard_idf_5.5.x.git
+  # ESP32-P4 has no radio: WiFi runs on a co-processor via ESP-Hosted. The host
+  # version must match the co-processor firmware, so it is pinned to the release
+  # Waveshare ships for the ESP32-C5 on the ESP32-P4-NANO-WIFI6-DB.
+  espressif/esp_hosted:
+    version: '2.12.9'
+    rules:
+      - if: "target in [esp32p4]"
+  espressif/esp_wifi_remote:
+    version: '~1.6.5'
+    rules:
+      - if: "target in [esp32p4]"
   espressif/led_strip: '*'
   espressif/mdns:
     version: '*'

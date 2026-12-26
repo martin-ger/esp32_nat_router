@@ -40,7 +40,7 @@ Starting from this code base I started several spin-off projects with slightly d
 - **PCAP Capture**: Live packet capture can be streamed to Wireshark or other network tools
 - **WPA2-Enterprise Support**: Connect to corporate networks (PEAP, TTLS, TLS) and convert them to WPA2-PSK
 - **5 GHz WiFi**: Dual-band support on ESP32-C5 with configurable band preference (auto/2.4 GHz/5 GHz)
-- **Ethernet Support**: Use a W32-ET01 board with LAN8720 PHY to get Ethernet uplink
+- **Ethernet Support**: Use a W32-ET01 board with LAN8720 PHY to get Ethernet uplink, or a Waveshare ESP32-P4-NANO-WIFI6-DB (IP101 PHY, ESP32-C5 co-processor) for Ethernet uplink with a 2.4 or 5 GHz AP
 - **Web Interface**: Web UI with password protection for easy configuration
 - **Serial Console**: Full CLI for advanced configuration
 - **SSH Console**: Network-accessible CLI via SSH (encrypted connection, per-interface binding)
@@ -120,6 +120,24 @@ Full documentation is available in the [Wiki](https://github.com/martin-ger/esp3
 idf.py menuconfig    # Enable LWIP IP forwarding, NAT, and L2-to-L3 copy
 idf.py build
 idf.py flash monitor
+```
+
+### Waveshare ESP32-P4-NANO-WIFI6-DB
+
+```bash
+idf.py -B build_p4_nano -D SDKCONFIG=sdkconfig.p4_nano -D IDF_TARGET=esp32p4 \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.p4_nano_wifi6_db" build
+idf.py -B build_p4_nano -D SDKCONFIG=sdkconfig.p4_nano flash monitor
+```
+
+This flashes only the ESP32-P4. The ESP32-C5 needs ESP-Hosted co-processor firmware 2.12.x, e.g. [the image from Waveshare](https://github.com/waveshareteam/ESP32-P4-NANO-WIFI6-DB/tree/main/firmware/ESP32-C5).
+
+The C5 has one radio, so the AP runs on either 2.4 or 5 GHz. For 5 GHz, set your country code first, then pick a channel (36-48 or 149-165, as allowed in your country) and restart:
+
+```
+set_wifi_country DE
+set_ap_channel 36
+restart
 ```
 
 See the [Building](https://github.com/martin-ger/esp32_nat_router/wiki/Building) wiki page for PlatformIO, WT32-ETH01, and multi-target build instructions.
