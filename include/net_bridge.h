@@ -58,6 +58,10 @@ const char *net_bridge_port_name(br_port_t port);
 /* IP address of a host behind the bridge, 0 if unknown (network byte order) */
 uint32_t net_bridge_lookup_ip(const uint8_t mac[6]);
 
+/* Whether a host that is connected to the device itself is behind the access
+ * point (ip in network byte order). Not for the tcpip task. */
+bool net_bridge_is_ap_host(uint32_t ip);
+
 #ifdef __cplusplus
 }
 #endif

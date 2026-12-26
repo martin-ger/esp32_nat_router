@@ -31,6 +31,7 @@
 #include "ssh_transport.h"
 #include "router_config.h"
 #include "wifi_config.h"
+#include "net_bridge.h"
 #include "net_roles.h"
 #include "vpn_config.h"
 #include "web_password.h"
@@ -1197,11 +1198,18 @@ static void remote_console_task(void *arg) {
                 getsockname(rc_state.client_socket, (struct sockaddr *)&local_addr, &addr_len);
                 uint32_t local_ip = local_addr.sin_addr.s_addr;
 
+                bool on_ap = local_ip == my_ap_ip;
+                bool on_sta = local_ip == my_ip;
+                /* A bridge has the same address on all sides: RC_BIND_AP covers the
+                 * clients of the access point, RC_BIND_STA everything else */
+                if (net_is_bridge() && on_sta) {
+                    on_ap = net_bridge_is_ap_host(client_addr.sin_addr.s_addr);
+                    on_sta = !on_ap;
+                }
+
                 bool allowed = false;
-                if ((rc_config.bind & RC_BIND_AP) && local_ip == my_ap_ip) allowed = true;
-                if ((rc_config.bind & RC_BIND_STA) && local_ip == my_ip) allowed = true;
-                /* A bridge has one address for both sides */
-                if (net_is_bridge() && (rc_config.bind & RC_BIND_AP) && local_ip == my_ip) allowed = true;
+                if ((rc_config.bind & RC_BIND_AP) && on_ap) allowed = true;
+                if ((rc_config.bind & RC_BIND_STA) && on_sta) allowed = true;
                 if ((rc_config.bind & RC_BIND_VPN) && vpn_connected && vpn_address && vpn_address[0]) {
                     ip4_addr_t vpn_addr;
                     if (ip4addr_aton(vpn_address, &vpn_addr) && local_ip == vpn_addr.addr) {

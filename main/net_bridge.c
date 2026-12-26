@@ -35,6 +35,7 @@
 #endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/etharp.h"
 #include "lwip/netif.h"
 #include "acl.h"
 #include "net_roles.h"
@@ -600,6 +601,36 @@ uint32_t net_bridge_lookup_ip(const uint8_t mac[6])
     uint32_t ip = ip_of(mac);
     taskEXIT_CRITICAL(&lock);
     return ip;
+}
+
+typedef struct {
+    ip4_addr_t ip;
+    uint8_t mac[6];
+} arp_query_t;
+
+static esp_err_t arp_query(void *arg)
+{
+    arp_query_t *q = arg;
+    struct eth_addr *mac;
+    const ip4_addr_t *ip;
+    if (etharp_find_addr(br_lwip, &q->ip, &mac, &ip) < 0) return ESP_ERR_NOT_FOUND;
+    memcpy(q->mac, mac, 6);
+    return ESP_OK;
+}
+
+bool net_bridge_is_ap_host(uint32_t ip)
+{
+    /* The ARP table tells where our replies go. The bridge's own IP table may
+     * lack a host or hold an old address. Hosts behind a gateway aren't in the
+     * ARP table, they count as not on the AP. */
+    arp_query_t q = { .ip.addr = ip };
+    if (br == NULL || esp_netif_tcpip_exec(arp_query, &q) != ESP_OK) return false;
+
+    taskENTER_CRITICAL(&lock);
+    const mac_entry_t *e = find_mac(q.mac);
+    bool on_ap = e != NULL && e->port == BR_PORT_AP;
+    taskEXIT_CRITICAL(&lock);
+    return on_ap;
 }
 
 int net_bridge_get_hosts(br_host_t *out, int max)

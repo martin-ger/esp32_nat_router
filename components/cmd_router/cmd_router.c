@@ -1062,6 +1062,12 @@ static void fmt_web_bind(uint8_t bind, char *buf)
     if (buf[0] == '\0') strcpy(buf, "(none)");
 }
 
+/* Argument of 'web_ui bind' for the uplink. In a bridge: all hosts not on the AP */
+static const char *web_bind_uplink_arg(void)
+{
+    return net_is_bridge() ? "br" : uplink_is_eth() ? "eth" : "sta";
+}
+
 /* 'web_ui' command */
 static int web_ui_cmd(int argc, char **argv)
 {
@@ -1079,7 +1085,7 @@ static int web_ui_cmd(int argc, char **argv)
         printf("  web_ui enable                     - Enable web interface (after reboot)\n");
         printf("  web_ui disable                    - Disable web interface (after reboot)\n");
         printf("  web_ui port <port>                - Set web server port (after reboot)\n");
-        printf("  web_ui bind <ap|%s|vpn|all>      - Set allowed interfaces (takes effect immediately)\n", uplink_is_eth() ? "eth" : "sta");
+        printf("  web_ui bind <ap|%s|vpn|all>      - Set allowed interfaces (takes effect immediately)\n", web_bind_uplink_arg());
         if (lock != NULL) free(lock);
         return 0;
     }
@@ -1123,7 +1129,7 @@ static int web_ui_cmd(int argc, char **argv)
             char bind_str[20];
             fmt_web_bind(web_ui_get_bind(), bind_str);
             printf("Current web UI bind: %s\n", bind_str);
-            const char *uplink = uplink_is_eth() ? "eth" : "sta";
+            const char *uplink = web_bind_uplink_arg();
             printf("Usage: web_ui bind <ap|%s|vpn|all>\n", uplink);
             printf("  Interfaces may be comma-separated: web_ui bind ap,%s\n", uplink);
             return 0;
@@ -1141,7 +1147,7 @@ static int web_ui_cmd(int argc, char **argv)
                 else if (strcasecmp(tok, uplink_name()) == 0) bind |= RC_BIND_STA;
                 else if (strcmp(tok, "vpn") == 0 || strcmp(tok, "VPN") == 0) bind |= RC_BIND_VPN;
                 else {
-                    printf("Unknown interface '%s' (valid: ap, %s, vpn, all)\n", tok, uplink_is_eth() ? "eth" : "sta");
+                    printf("Unknown interface '%s' (valid: ap, %s, vpn, all)\n", tok, web_bind_uplink_arg());
                     return 1;
                 }
                 tok = strtok(NULL, ",");
@@ -1174,9 +1180,9 @@ static void register_web_ui(void)
                 "  web_ui disable                 - Disable web interface (after reboot)\n"
                 "  web_ui port <port>             - Set web server port (after reboot)\n"
 #if CONFIG_ETH_INTERFACE
-                "  web_ui bind <ap|sta|eth|vpn|all> - Set allowed interfaces (immediate)",
+                "  web_ui bind <ap|sta|eth|br|vpn|all> - Set allowed interfaces (immediate)",
 #else
-                "  web_ui bind <ap|sta|vpn|all>   - Set allowed interfaces (immediate)",
+                "  web_ui bind <ap|sta|br|vpn|all> - Set allowed interfaces (immediate)",
 #endif
         .hint = " <enable|disable|port|bind>",
         .func = &web_ui_cmd,
@@ -3527,7 +3533,7 @@ static int remote_console_cmd(int argc, char **argv)
         printf("  enable              - Enable remote console (SSH)\n");
         printf("  disable             - Disable remote console\n");
         printf("  port <port>         - Set SSH port (requires restart)\n");
-        printf("  bind <ap,sta,vpn>   - Set interface binding\n");
+        printf("  bind <ap,%s,vpn>   - Set interface binding\n", web_bind_uplink_arg());
         printf("  timeout <seconds>   - Set idle timeout (0=none)\n");
         printf("  kick                - Disconnect current session\n");
         return 0;
@@ -3599,8 +3605,9 @@ static int remote_console_cmd(int argc, char **argv)
 
     } else if (strcmp(action, "bind") == 0) {
         if (argc < 3) {
-            printf("Usage: remote_console bind <ap,sta,vpn>\n");
-            printf("  Comma-separated list, e.g.: ap,sta or ap,vpn\n");
+            const char *uplink = web_bind_uplink_arg();
+            printf("Usage: remote_console bind <ap,%s,vpn>\n", uplink);
+            printf("  Comma-separated list, e.g.: ap,%s or ap,vpn\n", uplink);
             return 1;
         }
         uint8_t bind = 0;
@@ -3610,10 +3617,10 @@ static int remote_console_cmd(int argc, char **argv)
         char *token = strtok(arg_copy, ",");
         while (token) {
             if ((strcmp(token, "ap") == 0)||(strcmp(token, "AP")) == 0) bind |= RC_BIND_AP;
-            else if ((strcmp(token, "sta") == 0)||(strcmp(token, "STA") == 0)) bind |= RC_BIND_STA;
+            else if ((strcmp(token, "sta") == 0)||(strcmp(token, "STA") == 0) || strcasecmp(token, uplink_name()) == 0) bind |= RC_BIND_STA;
             else if ((strcmp(token, "vpn") == 0)||(strcmp(token, "VPN")== 0)) bind |= RC_BIND_VPN;
             else {
-                printf("Unknown interface: %s. Use: ap, sta, vpn\n", token);
+                printf("Unknown interface: %s. Use: ap, %s, vpn\n", token, web_bind_uplink_arg());
                 return 1;
             }
             token = strtok(NULL, ",");
@@ -3662,7 +3669,7 @@ static void register_remote_console_cmd(void)
                 "  remote_console enable               - Enable remote console (SSH)\n"
                 "  remote_console disable              - Disable remote console\n"
                 "  remote_console port <port>          - Set SSH port (default: 22)\n"
-                "  remote_console bind <ap,sta,vpn>    - Set interface binding\n"
+                "  remote_console bind <ap,sta|eth|br,vpn> - Set interface binding\n"
                 "  remote_console timeout <seconds>    - Set idle timeout (0=none)\n"
                 "  remote_console kick                 - Disconnect current session",
         .hint = " <action> [<args>]",

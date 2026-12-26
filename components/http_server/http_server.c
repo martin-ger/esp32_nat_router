@@ -43,6 +43,7 @@
 #include "pcap_capture.h"
 #include "acl.h"
 #include "remote_console.h"
+#include "net_bridge.h"
 #include "cJSON.h"
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
@@ -123,15 +124,25 @@ static const char *get_client_ip(httpd_req_t *req, char *buf, size_t buf_len)
  * Loaded from NVS in start_webserver(). Default: all interfaces allowed. */
 static uint8_t s_web_bind = RC_BIND_AP | RC_BIND_STA | RC_BIND_VPN;
 
+/* IPv4 address of a socket. esp_http_server uses IPv6 sockets, so IPv4
+ * connections appear as ::ffff:x.x.x.x: the last 4 bytes are the address. */
+static uint32_t sockaddr_ipv4(const struct sockaddr_in6 *addr)
+{
+    uint32_t ip;
+    if (addr->sin6_family != AF_INET6) return ((const struct sockaddr_in *)addr)->sin_addr.s_addr;
+    memcpy(&ip, addr->sin6_addr.s6_addr + 12, 4);
+    return ip;
+}
+
 /* Check whether an incoming HTTP connection is allowed based on which
  * network interface it arrived on.  Called by esp_http_server before any
  * data is exchanged; returning ESP_FAIL closes the socket immediately.
  *
  * getsockname() on the accepted socket returns the local IP that was used
  * by the client — i.e. the address of the interface the packet arrived on.
- * esp_http_server uses IPv6 sockets, so IPv4 connections appear as
- * ::ffff:x.x.x.x (IPv4-mapped).  The same extraction used in get_client_ip()
- * is applied here for the local side.
+ * A bridge has the same address on all sides, there the client is looked up in
+ * the bridge's host table: RC_BIND_AP covers the clients of the access point,
+ * RC_BIND_STA everything else.
  */
 static esp_err_t http_open_fn(httpd_handle_t hd, int sockfd)
 {
@@ -151,17 +162,19 @@ static esp_err_t http_open_fn(httpd_handle_t hd, int sockfd)
     uint32_t local_ip = 0;  /* network byte order */
 
     if (getsockname(sockfd, (struct sockaddr *)&local_addr6, &addr_len) == 0) {
-        if (local_addr6.sin6_family == AF_INET6) {
-            /* IPv4-mapped IPv6: last 4 bytes of s6_addr are the IPv4 address */
-            memcpy(&local_ip, local_addr6.sin6_addr.s6_addr + 12, 4);
-        } else {
-            local_ip = ((struct sockaddr_in *)&local_addr6)->sin_addr.s_addr;
-        }
+        local_ip = sockaddr_ipv4(&local_addr6);
     }
 
     /* Identify which interface the connection arrived on */
     bool on_ap  = (local_ip != 0 && local_ip == my_ap_ip);
     bool on_sta = (local_ip != 0 && local_ip == my_ip);
+    if (net_is_bridge() && on_sta) {
+        struct sockaddr_in6 peer;
+        socklen_t peer_len = sizeof(peer);
+        on_ap = getpeername(sockfd, (struct sockaddr *)&peer, &peer_len) == 0 &&
+                net_bridge_is_ap_host(sockaddr_ipv4(&peer));
+        on_sta = !on_ap;
+    }
     bool on_vpn = false;
     if (local_ip != 0 && vpn_connected && vpn_address && vpn_address[0]) {
         ip4_addr_t vpn_addr;
@@ -175,8 +188,6 @@ static esp_err_t http_open_fn(httpd_handle_t hd, int sockfd)
     if (on_ap  && (s_web_bind & RC_BIND_AP))  allowed = true;
     if (on_sta && (s_web_bind & RC_BIND_STA)) allowed = true;
     if (on_vpn && (s_web_bind & RC_BIND_VPN)) allowed = true;
-    /* A bridge has one address for both sides */
-    if (net_is_bridge() && on_sta && (s_web_bind & RC_BIND_AP)) allowed = true;
 
     /* An unknown local address used to be allowed through, which turned the
      * whole interface restriction into a suggestion. getsockname() does not
@@ -2325,7 +2336,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         rc_enabled_checked, rc_disabled_checked,
         rc_status_color, rc_status_text, rc_kick_section,
         rc_config.port,
-        rc_ap_chk, rc_sta_chk, rc_vpn_chk,
+        rc_ap_chk, rc_sta_chk, net_is_bridge() ? "Bridge (all but AP)" : uplink_name(), rc_vpn_chk,
         (unsigned long)rc_config.idle_timeout_sec, rc_fp);
     SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
 
@@ -2406,7 +2417,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         char danger[2560];
         snprintf(danger, sizeof(danger), CONFIG_CHUNK_DANGER,
             (s_web_bind & RC_BIND_AP)  ? "checked" : "",
-            (s_web_bind & RC_BIND_STA) ? "checked" : "", uplink_name(),
+            (s_web_bind & RC_BIND_STA) ? "checked" : "", net_is_bridge() ? "Bridge (all but AP)" : uplink_name(),
             (s_web_bind & RC_BIND_VPN) ? "checked" : "");
         SEND_CHUNK(req, danger, HTTPD_RESP_USE_STRLEN);
     }
