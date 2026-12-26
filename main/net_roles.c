@@ -41,10 +41,10 @@ const char *net_role_name(net_role_t role)
 const char *net_mode_name(net_role_t sta, net_role_t eth)
 {
     if (sta == NET_ROLE_WAN) {
-        return eth == NET_ROLE_LAN ? "Router (uplink: WiFi, LAN: Ethernet + AP)" : "Router (uplink: WiFi)";
+        return eth == NET_ROLE_LAN ? "Router (uplink: WiFi, LAN: Ethernet + AP)" : "Router (uplink: WiFi, LAN: AP)";
     }
     if (eth == NET_ROLE_WAN) {
-        return "Router (uplink: Ethernet)";
+        return "Router (uplink: Ethernet, LAN: AP)";
     }
     if (sta == NET_ROLE_LAN) {
         return eth == NET_ROLE_LAN ? "Bridge (WiFi client + Ethernet + AP)" : "Bridge (WiFi client + AP)";
