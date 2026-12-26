@@ -26,13 +26,10 @@
 #include "vpn_config.h"
 #include "led_strip_status.h"
 
-#if CONFIG_ETH_UPLINK
-#include "esp_eth.h"
-extern esp_netif_t* ethNetif;
-#else
-extern esp_netif_t* wifiSTA;
-#endif
-extern esp_netif_t* wifiAP;
+#include "net_roles.h"
+
+extern esp_netif_t* uplinkNetif;
+extern esp_netif_t* lanNetif;
 
 static const char *TAG = "netif_hooks";
 
@@ -169,6 +166,18 @@ static IRAM_ATTR void ttl_override_apply(struct pbuf *p, uint8_t ttl) {
     iphdr->_chksum = (uint16_t)~sum;
 }
 
+// Count traffic on the uplink and toggle the LED
+static IRAM_ATTR void count_uplink_traffic(uint64_t *counter, uint16_t len) {
+    *counter += len;
+    if (led_gpio >= 0 && ap_connect) {
+        led_toggle ^= 1;
+        gpio_set_level(led_gpio, led_toggle ^ led_lowactive);
+    }
+    if (led_strip_gpio >= 0) {
+        led_strip_notify_traffic();
+    }
+}
+
 // Hook function to count received bytes via netif input and ACL check
 static IRAM_ATTR err_t netif_input_hook(struct pbuf *p, struct netif *netif) {
     bool is_acl_monitored = false;
@@ -208,14 +217,7 @@ static IRAM_ATTR err_t netif_input_hook(struct pbuf *p, struct netif *netif) {
 
     // Count received bytes and toggle LED
     if (netif == sta_netif && p != NULL) {
-        sta_bytes_received += p->tot_len;
-        if (led_gpio >= 0 && ap_connect) {
-            led_toggle ^= 1;
-            gpio_set_level(led_gpio, led_toggle ^ led_lowactive);
-        }
-        if (led_strip_gpio >= 0) {
-            led_strip_notify_traffic();
-        }
+        count_uplink_traffic(&sta_bytes_received, p->tot_len);
     }
 
     // Call original input function
@@ -261,14 +263,7 @@ static IRAM_ATTR err_t netif_linkoutput_hook(struct netif *netif, struct pbuf *p
 
     // Count sent bytes and toggle LED
     if (netif == sta_netif && p != NULL) {
-        sta_bytes_sent += p->tot_len;
-        if (led_gpio >= 0 && ap_connect) {
-            led_toggle ^= 1;
-            gpio_set_level(led_gpio, led_toggle ^ led_lowactive);
-        }
-        if (led_strip_gpio >= 0) {
-            led_strip_notify_traffic();
-        }
+        count_uplink_traffic(&sta_bytes_sent, p->tot_len);
     }
 
     // Call original linkoutput function
@@ -279,42 +274,57 @@ static IRAM_ATTR err_t netif_linkoutput_hook(struct netif *netif, struct pbuf *p
     return ERR_IF;
 }
 
+IRAM_ATTR bool bridge_frame_filter(uint8_t acl_list, void *frame, uint16_t len) {
+    const bool lan_side = (acl_list == ACL_TO_AP || acl_list == ACL_FROM_AP);
+    struct pbuf p = { .payload = frame, .len = len, .tot_len = len, .ref = 1 };
+    bool monitored = false;
+
+    if (!acl_is_empty(acl_list)) {
+        uint8_t result = acl_check_packet(acl_list, &p);
+        monitored = (result != ACL_NO_MATCH) && (result & ACL_MONITOR) != 0;
+        if ((result & 0x01) == ACL_DENY && result != ACL_NO_MATCH) {
+            if (monitored && pcap_should_capture(true, lan_side)) {
+                pcap_capture_packet(&p);
+            }
+            return false;
+        }
+    }
+
+    if (acl_list == ACL_TO_ESP) {
+        count_uplink_traffic(&sta_bytes_received, len);
+    } else if (acl_list == ACL_FROM_ESP) {
+        count_uplink_traffic(&sta_bytes_sent, len);
+    } else if (client_stats_enabled) {
+        const bool from_client = (acl_list == ACL_TO_AP);
+        client_stats_entry_t *entry = find_client_stats((const uint8_t *)frame + (from_client ? 6 : 0));
+        if (entry && from_client) {
+            entry->bytes_received += len;
+            entry->packets_received++;
+        } else if (entry) {
+            entry->bytes_sent += len;
+            entry->packets_sent++;
+        }
+    }
+
+    if (pcap_should_capture(monitored, lan_side)) {
+        pcap_capture_packet(&p);
+    }
+    return true;
+}
+
 void init_byte_counter(void) {
-#if CONFIG_ETH_UPLINK
-    if (ethNetif != NULL && original_netif_input == NULL) {
+    if (uplinkNetif != NULL && original_netif_input == NULL) {
+        // Internal esp_netif API, needed to hook the lwIP netif
         extern struct netif *esp_netif_get_netif_impl(esp_netif_t *esp_netif);
-        sta_netif = esp_netif_get_netif_impl(ethNetif);
+        sta_netif = esp_netif_get_netif_impl(uplinkNetif);
         if (sta_netif != NULL) {
             original_netif_input = sta_netif->input;
             sta_netif->input = netif_input_hook;
             original_netif_linkoutput = sta_netif->linkoutput;
             sta_netif->linkoutput = netif_linkoutput_hook;
-            ESP_LOGI(TAG, "Byte counter initialized for ETH interface (input & output)");
+            ESP_LOGI(TAG, "Byte counter initialized for %s interface (input & output)", uplink_name());
         }
     }
-#else
-    if (wifiSTA != NULL && original_netif_input == NULL) {
-        // Get the underlying lwIP netif structure
-        esp_netif_t *sta_netif_handle = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (sta_netif_handle != NULL) {
-            // Access internal lwIP netif - this is internal API but necessary for hooking
-            extern struct netif *esp_netif_get_netif_impl(esp_netif_t *esp_netif);
-            sta_netif = esp_netif_get_netif_impl(sta_netif_handle);
-
-            if (sta_netif != NULL) {
-                // Store and hook input function
-                original_netif_input = sta_netif->input;
-                sta_netif->input = netif_input_hook;
-
-                // Store and hook linkoutput function
-                original_netif_linkoutput = sta_netif->linkoutput;
-                sta_netif->linkoutput = netif_linkoutput_hook;
-
-                ESP_LOGI(TAG, "Byte counter initialized for STA interface (input & output)");
-            }
-        }
-    }
-#endif
 }
 
 uint64_t get_sta_bytes_sent(void) {
@@ -648,25 +658,21 @@ static IRAM_ATTR err_t ap_netif_linkoutput_hook(struct netif *netif, struct pbuf
 }
 
 void init_ap_netif_hooks(void) {
-    if (wifiAP != NULL && original_ap_netif_input == NULL) {
-        // Get the underlying lwIP netif structure for AP
-        esp_netif_t *ap_netif_handle = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-        if (ap_netif_handle != NULL) {
-            // Access internal lwIP netif - this is internal API but necessary for hooking
-            extern struct netif *esp_netif_get_netif_impl(esp_netif_t *esp_netif);
-            ap_netif = esp_netif_get_netif_impl(ap_netif_handle);
+    if (lanNetif != NULL && original_ap_netif_input == NULL) {
+        // Access internal lwIP netif - this is internal API but necessary for hooking
+        extern struct netif *esp_netif_get_netif_impl(esp_netif_t *esp_netif);
+        ap_netif = esp_netif_get_netif_impl(lanNetif);
 
-            if (ap_netif != NULL) {
-                // Store and hook input function
-                original_ap_netif_input = ap_netif->input;
-                ap_netif->input = ap_netif_input_hook;
+        if (ap_netif != NULL) {
+            // Store and hook input function
+            original_ap_netif_input = ap_netif->input;
+            ap_netif->input = ap_netif_input_hook;
 
-                // Store and hook linkoutput function
-                original_ap_netif_linkoutput = ap_netif->linkoutput;
-                ap_netif->linkoutput = ap_netif_linkoutput_hook;
+            // Store and hook linkoutput function
+            original_ap_netif_linkoutput = ap_netif->linkoutput;
+            ap_netif->linkoutput = ap_netif_linkoutput_hook;
 
-                ESP_LOGI(TAG, "AP netif hooks initialized (input & output)");
-            }
+            ESP_LOGI(TAG, "AP netif hooks initialized (input & output)");
         }
     }
 }

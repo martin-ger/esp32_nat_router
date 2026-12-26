@@ -11,7 +11,7 @@ A video introduction to the project is on YouTube:
 [Watch on YouTube](https://youtu.be/LYB6vbwZsc0)
 
 ## Other WiFi Router/Repeater Projects
-Starting from this code base I started several spin-off projects with slightly differrent scope. These are all (ab)using the ESP as a minimal network device. 
+This firmware can do the job of the first three itself, see [Operating Modes](#operating-modes). Starting from this code base I started several spin-off projects with slightly differrent scope. These are all (ab)using the ESP as a minimal network device. 
 
 - **Layer 2 WiFi Repeater**: Finally we have it - the **WiFi Repeater**, a layer 2 network bridge between STA and AP (no NAT, no DHCP, just plain frame forwarding in one broadcast domain, i.e. one IP network segment). You currently find it's sources in the [esp32_wifi_repeater](https://github.com/martin-ger/esp32_nat_router/tree/esp32_wifi_repeater) branch of this repo, that is still under development, but it works generally with good performance and makes it a >2$ WiFi extender.
 - **WiFi Access Point**: If you have a **W32-ET01 board** and you are looking for a plain ESP32 **Ethernet AP**, or correctly for an **Ethernet to WiFi Layer 2 Bridge**, check out [esp32_eth_wifi_bridge](https://github.com/martin-ger/esp32_eth_wifi_bridge). 
@@ -40,7 +40,8 @@ Starting from this code base I started several spin-off projects with slightly d
 - **PCAP Capture**: Live packet capture can be streamed to Wireshark or other network tools
 - **WPA2-Enterprise Support**: Connect to corporate networks (PEAP, TTLS, TLS) and convert them to WPA2-PSK
 - **5 GHz WiFi**: Dual-band support on ESP32-C5 with configurable band preference (auto/2.4 GHz/5 GHz)
-- **Ethernet Support**: Use a W32-ET01 board with LAN8720 PHY to get Ethernet uplink, or a Waveshare ESP32-P4-NANO-WIFI6-DB (IP101 PHY, ESP32-C5 co-processor) for Ethernet uplink with a 2.4 or 5 GHz AP
+- **Router or Bridge**: Choose at runtime what each interface is used for: WiFi or Ethernet as uplink, Ethernet as LAN, or a transparent bridge (repeater, Ethernet access point, WiFi-to-Ethernet adapter). See [Operating Modes](#operating-modes)
+- **Ethernet Support**: WT32-ETH01 (LAN8720), Waveshare ESP32-P4-NANO-WIFI6-DB (IP101, ESP32-C5 co-processor, 2.4 or 5 GHz AP) and Waveshare ESP32-S3-ETH (W5500)
 - **Web Interface**: Web UI with password protection for easy configuration
 - **Serial Console**: Full CLI for advanced configuration
 - **SSH Console**: Network-accessible CLI via SSH (encrypted connection, per-interface binding)
@@ -52,6 +53,25 @@ Starting from this code base I started several spin-off projects with slightly d
 - **OTA Updates**: Flash new firmware directly from the Web UI
 
 The maximum number of simultaniously connected WiFi clients is 8 (5 on the ESP32c3) due to RAM limitations (uses about 5KB per client). Each of the features: Web Interface, PCAP Capture, Wireguard VPN, SSH Console, WPA Enterprise and MQTT Home Assistant require several KB of additional RAM. So using all of them at once will probably burst the ESP32's ressources. Unused/disabled features are optimized for minimal to no RAM usage. Have a look at remaining heap size if in doubt.
+
+## Operating Modes
+
+Select the mode on the web interface's configuration page or with `set_role`, then restart:
+
+| Mode | Console | Notes |
+|------|---------|-------|
+| Router, uplink WiFi | `set_role sta wan`, `set_role eth off` | Default on boards without Ethernet |
+| Router, uplink Ethernet | `set_role eth wan` | Default on boards with Ethernet |
+| Router, uplink WiFi, Ethernet and AP as LAN | `set_role sta wan`, `set_role eth lan` | Runs a DHCP server on Ethernet: don't connect it to an existing network |
+| Bridge, Ethernet + AP | `set_role eth lan`, `set_role sta off` | Plain WiFi access point |
+| Bridge, WiFi client + AP | `set_role sta lan`, `set_role eth off` | WiFi repeater |
+| Bridge, WiFi client + Ethernet (+ AP) | `set_role sta lan`, `set_role eth lan` | WiFi adapter for wired devices. Don't connect both to the same network, that is a loop |
+
+Boards without Ethernet only need the `sta` command. `set_role` without arguments shows the stored roles. The access point can be turned off with `ap disable` in any mode.
+
+In a bridge, all devices are part of the main network and get their addresses from there, as does the ESP32 itself (`show status`, or your router's client list). NAT, port forwarding, DHCP reservations and the VPN are not used; the firewall and packet capture still work. If the WiFi client is part of the bridge, the devices behind it all appear with its MAC address, and only IPv4 is passed on.
+
+If a bridge has no connection for 2 minutes, it restarts as a router, so you can reach its web interface over the access point's own network. It goes back to bridging once the connection is available again. This needs the access point to be enabled.
 
 ## First Boot
 
@@ -130,7 +150,11 @@ idf.py -B build_p4_nano -D SDKCONFIG=sdkconfig.p4_nano -D IDF_TARGET=esp32p4 \
 idf.py -B build_p4_nano -D SDKCONFIG=sdkconfig.p4_nano flash monitor
 ```
 
-This flashes only the ESP32-P4. The ESP32-C5 needs ESP-Hosted co-processor firmware 2.12.x, e.g. [the image from Waveshare](https://github.com/waveshareteam/ESP32-P4-NANO-WIFI6-DB/tree/main/firmware/ESP32-C5).
+This flashes only the ESP32-P4. The ESP32-C5 needs ESP-Hosted co-processor firmware 3.1.0, the same version as in this build. The board ships with 2.12.x, which makes downloads over the AP very slow (below 1 Mbit/s).
+
+To update the C5, build `examples/wifi/apsta/cp` of the [`esp_hosted` component](https://components.espressif.com/components/espressif/esp_hosted/versions/3.1.0) for `esp32c5` (SDIO is the default). For a WPA2-Enterprise uplink, also set `CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=y` and `CONFIG_ESP_HOSTED_CP_FEAT_WIFI_EXT_ENT=y`. Flash it with a 3.3 V serial adapter on the `C5_U0RXD`, `C5_U0TXD` and `C5_BOOT` header pins (`C5_BOOT` low during reset).
+
+> **Do a full flash** (bootloader, partition table and app). The 2.x firmware has its partition table at 0xC000, the 3.1.0 example at 0x8000: updating only the app, e.g. with an ESP-Hosted OTA from the P4, leaves a C5 that doesn't start until it is flashed over serial.
 
 The C5 has one radio, so the AP runs on either 2.4 or 5 GHz. For 5 GHz, set your country code first, then pick a channel (36-48 or 149-165, as allowed in your country) and restart:
 
@@ -139,6 +163,16 @@ set_wifi_country DE
 set_ap_channel 36
 restart
 ```
+
+### Waveshare ESP32-S3-ETH
+
+```bash
+idf.py -B build_s3_eth -D SDKCONFIG=sdkconfig.s3_eth -D IDF_TARGET=esp32s3 \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.esp32_s3_eth" build
+idf.py -B build_s3_eth -D SDKCONFIG=sdkconfig.s3_eth flash monitor
+```
+
+Other boards with a W5500 work too: set the pins under "Ethernet interface" in `menuconfig`.
 
 See the [Building](https://github.com/martin-ger/esp32_nat_router/wiki/Building) wiki page for PlatformIO, WT32-ETH01, and multi-target build instructions.
 

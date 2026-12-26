@@ -253,6 +253,41 @@ async def wifi_scan() -> str:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# INTERFACE ROLES (ROUTER OR BRIDGE)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@mcp.tool()
+async def get_roles() -> str:
+    """Show the stored role of each interface and the resulting mode (router or bridge)."""
+    return await _cmd("set_role")
+
+
+@mcp.tool()
+async def set_role(interface: str, role: str) -> str:
+    """Choose what an interface is used for. Requires restart.
+
+    With a "wan" the device is a router. Without one it is a transparent bridge
+    between the "lan" interfaces; it then gets its own address from the main network.
+
+    CAUTION: This changes the address the device can be reached at. "eth" as "lan" while
+    "sta" is "wan" runs a DHCP server on Ethernet, which must not be connected to an
+    existing network. "sta" and "eth" both as "lan" form a loop if connected to the
+    same network. Always confirm with the user before calling this.
+
+    Args:
+        interface: "sta" (WiFi client) or "eth" (Ethernet, if the board has it).
+        role: "wan" (uplink), "lan" (together with the access point) or "off".
+    """
+    interface, role = interface.lower(), role.lower()
+    if interface not in ("sta", "eth"):
+        raise ValueError("Interface must be sta or eth")
+    if role not in ("wan", "lan", "off"):
+        raise ValueError("Role must be wan, lan, or off")
+    return await _cmd(f"set_role {interface} {role}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # WIFI STA (UPSTREAM) CONFIGURATION
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -491,8 +526,8 @@ async def add_portmap(
         external_port: Port number visible from the internet side.
         internal_ip: Device IP on the hotspot network, or its DHCP reservation name.
         internal_port: Port number on the device.
-        iface: Interface to bind to - "STA" (default, upstream WiFi) or "VPN" (WireGuard tunnel).
-              Use "ETH" instead of "STA" on Ethernet uplink builds.
+        iface: Interface to bind to - "STA" (default) or "ETH" for the uplink, whichever
+              it is, or "VPN" (WireGuard tunnel).
     """
     _require(proto, "proto")
     _require(internal_ip, "internal_ip")

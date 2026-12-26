@@ -11,6 +11,7 @@
 #include "lwip/ip4_addr.h"
 #include "esp_netif.h"
 #include "router_config.h"
+#include "net_roles.h"
 #include "portmap.h"
 #include "vpn_config.h"
 #include "dhcp_reservations.h"
@@ -49,11 +50,7 @@ esp_err_t delete_portmap_tab() {
 void print_portmap_tab() {
     for (int i = 0; i<IP_PORTMAP_MAX; i++) {
         if (portmap_tab[i].valid) {
-#if CONFIG_ETH_UPLINK
-            const char *iface_name = portmap_tab[i].iface == 1 ? "VPN" : "ETH";
-#else
-            const char *iface_name = portmap_tab[i].iface == 1 ? "VPN" : "STA";
-#endif
+            const char *iface_name = portmap_tab[i].iface == 1 ? "VPN" : uplink_name();
             printf ("%s %s ", iface_name, portmap_tab[i].proto == PROTO_TCP?"TCP":"UDP");
             ip4_addr_t addr;
             addr.addr = portmap_tab[i].iface == 1 ? vpn_tunnel_ip : my_ip;

@@ -40,11 +40,14 @@
 
 #include "freertos/event_groups.h"
 #include "esp_wifi.h"
-#if !CONFIG_ETH_UPLINK
 #include "esp_eap_client.h"
-#endif
-#if CONFIG_ETH_UPLINK
+#include "esp_private/wifi.h"
+#include "esp_mac.h"
+#if CONFIG_ETH_INTERFACE
 #include "esp_eth.h"
+#if CONFIG_ETH_PHY_TYPE_W5500
+#include "driver/spi_master.h"
+#endif
 #endif
 
 #include "lwip/opt.h"
@@ -64,6 +67,7 @@
 #include "lwip/lwip_napt.h"
 
 #include "router_globals.h"
+#include "net_bridge.h"
 #include "lwip/ip_addr.h"
 #include "esp_netif.h"
 #include "client_stats.h"
@@ -108,20 +112,18 @@ char wifi_country_code[3] = "01";
 // AP auth mode (0 = WPA2/WPA3, 1 = WPA2 only, 2 = WPA3 only)
 uint8_t ap_authmode = 0;
 
-#if CONFIG_ETH_UPLINK
-// AP WiFi channel (0 = auto, otherwise a fixed channel; ETH_UPLINK only)
+#if CONFIG_ETH_INTERFACE
+// AP WiFi channel (0 = auto, otherwise a fixed channel; used while the WiFi client is off)
 uint8_t ap_channel = 0;
 #endif
 
-#if !CONFIG_ETH_UPLINK
 // WPA2-Enterprise settings
 int32_t eap_method = 0;          // 0=Auto, 1=PEAP, 2=TTLS, 3=TLS
 int32_t ttls_phase2 = 0;         // 0=MSCHAPv2, 1=MSCHAP, 2=PAP, 3=CHAP
 int32_t use_cert_bundle = 0;     // 0=off, 1=on
 int32_t disable_time_check = 0;  // 0=off, 1=on
-#endif
 
-#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
+#if WIFI_HAS_5GHZ
 // STA band preference (0=auto, 1=2.4GHz, 2=5GHz)
 uint8_t sta_band = STA_BAND_AUTO;
 #endif
@@ -162,13 +164,11 @@ static const char* effective_ap_dns(void)
     return NULL;
 }
 
-#if !CONFIG_ETH_UPLINK
 /* STA reconnect backoff */
 #define STA_RECONNECT_INITIAL_MS  250
 #define STA_RECONNECT_MAX_MS     16000
 static esp_timer_handle_t sta_reconnect_timer;
 static uint32_t sta_reconnect_delay_ms = STA_RECONNECT_INITIAL_MS;
-#endif
 
 /* Global vars */
 uint16_t connect_count = 0;
@@ -189,15 +189,30 @@ uint32_t my_ap_ip;
 struct portmap_table_entry portmap_tab[IP_PORTMAP_MAX];
 struct dhcp_reservation_entry dhcp_reservations[MAX_DHCP_RESERVATIONS];
 
-esp_netif_t* wifiAP;
+esp_netif_t* lanNetif = NULL;       // The LAN: access point or bridge. NULL in a pure bridge
 bool ap_disabled = false;
 uint8_t ap_nat_enabled = 1;
-#if CONFIG_ETH_UPLINK
-esp_netif_t* ethNetif = NULL;
-esp_eth_handle_t eth_handle = NULL;
-#else
-esp_netif_t* wifiSTA;
+esp_netif_t* wifiSTA = NULL;        // NULL unless the WiFi client is the WAN
+esp_netif_t* uplinkNetif = NULL;    // The WAN interface: wifiSTA or ethNetif. In a pure bridge, the bridge
+#if CONFIG_ETH_INTERFACE
+esp_netif_t* ethNetif = NULL;       // NULL unless Ethernet is the WAN
+static esp_eth_handle_t eth_handle = NULL;
 #endif
+
+uint8_t* mac = NULL;
+char* ssid = NULL;
+char* ent_username = NULL;
+char* ent_identity = NULL;
+char* passwd = NULL;
+char* static_ip = NULL;
+char* subnet_mask = NULL;
+char* gateway_addr = NULL;
+uint8_t* ap_mac = NULL;
+char* ap_ssid = NULL;
+char* ap_passwd = NULL;
+char* ap_ip = NULL;
+char* ap_dns = NULL;
+char* hostname = NULL;
 
 #include "http_server.h"
 
@@ -364,12 +379,17 @@ static void initialize_console(void)
 #endif
 #define FACTORY_RESET_HOLD_MS 5000
 #define POLL_INTERVAL_MS      50
+#define BRIDGE_RECOVERY_S     120   // Bridge without uplink: restart as router
+#define BRIDGE_RETURN_S       10    // Uplink back: restart as bridge
+
+/* Link or association of the interface that leads to the main network */
+static bool uplink_linked = false;
 
 void * led_status_thread(void * p)
 {
-#if !CONFIG_ETH_UPLINK
-    // Init boot button for factory reset detection (GPIO0 is the ETH clock on WT32-ETH01,
-    // GPIO35 is RMII TXD1 on the ESP32-P4)
+#if !CONFIG_ETH_USES_EMAC
+    // Init boot button for factory reset detection. Not on boards with the internal Ethernet
+    // MAC: GPIO0 is the ETH clock on WT32-ETH01, GPIO35 is RMII TXD1 on the ESP32-P4.
     gpio_reset_pin(BOOT_BUTTON_GPIO);
     gpio_set_direction(BOOT_BUTTON_GPIO, GPIO_MODE_INPUT);
     gpio_set_pull_mode(BOOT_BUTTON_GPIO, GPIO_PULLUP_ONLY);
@@ -386,6 +406,7 @@ void * led_status_thread(void * p)
 
     int held_ms = 0;
     uint32_t wd_disconnected_s = 0;
+    uint32_t recovery_s = 0;
 
     bool strip_active = led_strip_is_active();
 
@@ -405,7 +426,7 @@ void * led_status_thread(void * p)
                 led_strip_status_update();
             }
 
-#if !CONFIG_ETH_UPLINK
+#if !CONFIG_ETH_USES_EMAC
             if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
                 held_ms += POLL_INTERVAL_MS;
                 // Rapid LED toggle for visual feedback during hold
@@ -435,12 +456,26 @@ void * led_status_thread(void * p)
 #endif
         }
 
+        /* Without its uplink, a bridge has no address and its clients get none
+         * either. Run as a router then, so the settings stay reachable over
+         * the AP, and go back once the uplink is there again. */
+        if (net_is_bridge()) {
+            recovery_s = (uplink_linked || ap_disabled) ? 0 : recovery_s + 1;
+            if (recovery_s >= BRIDGE_RECOVERY_S) {
+                ESP_LOGW(TAG, "No uplink for %d s, restarting as router", BRIDGE_RECOVERY_S);
+                net_recovery_restart();
+            }
+        } else if (net_recovery) {
+            recovery_s = uplink_linked ? recovery_s + 1 : 0;
+            if (recovery_s >= BRIDGE_RETURN_S) {
+                ESP_LOGI(TAG, "Uplink is back, restarting as bridge");
+                esp_restart();
+            }
+        }
+
         /* Reconnect watchdog: restart if uplink has been down too long */
-        if (reconnect_watchdog_s > 0
-#if !CONFIG_ETH_UPLINK
-            && ssid != NULL && ssid[0] != '\0'
-#endif
-        ) {
+        if (reconnect_watchdog_s > 0 &&
+            (sta_role == NET_ROLE_OFF || (ssid != NULL && ssid[0] != '\0'))) {
             if (ap_connect) {
                 wd_disconnected_s = 0;
             } else if (++wd_disconnected_s >= reconnect_watchdog_s) {
@@ -453,120 +488,119 @@ void * led_status_thread(void * p)
 
 /* Event handlers */
 
-#if CONFIG_ETH_UPLINK
+/* The WAN interface lost its link or association */
+static void uplink_down(void)
+{
+    uplink_linked = false;
+    if (vpn_connected) {
+        vpn_disconnect();
+    }
+    ap_connect = false;
+    xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_BIT);
+}
+
+/* The WAN interface got an address (by DHCP or static) */
+static void uplink_got_ip(const ip_event_got_ip_t* event)
+{
+    esp_netif_dns_info_t dns;
+
+    ESP_LOGI(TAG, "%s got ip:" IPSTR, uplink_name(), IP2STR(&event->ip_info.ip));
+    ap_connect = true;
+    my_ip = event->ip_info.ip.addr;
+
+    if (net_is_bridge()) {
+        if (sta_role == NET_ROLE_LAN) {
+            esp_wifi_internal_set_sta_ip();     // Done by the default handler of a STA netif
+        }
+        init_sntp_if_needed();
+        syslog_notify_connected();
+        xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
+        return;
+    }
+
+    /* Re-enable NAPT here in case the AP cycled (channel change from
+     * band-aware scan) after the initial ip_napt_enable in app_main.
+     * Must precede the portmap restore: ip_portmap_add() is a silent
+     * no-op until NAPT has allocated its tables. */
+    if (ap_nat_enabled)
+        ip_napt_enable(my_ap_ip, 1);
+    delete_portmap_tab();
+    apply_portmap_tab();
+    // Copy the uplink's DNS to the AP (or use the effective override: VPN DNS / ap_dns)
+    const char *eff_dns = effective_ap_dns();
+    if (eff_dns) {
+        dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(eff_dns);
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+        esp_netif_set_dns_info(lanNetif, ESP_NETIF_DNS_MAIN, &dns);
+        ESP_LOGI(TAG, "AP DNS set to %s", eff_dns);
+    } else if (esp_netif_get_dns_info(uplinkNetif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
+        esp_netif_set_dns_info(lanNetif, ESP_NETIF_DNS_MAIN, &dns);
+        ESP_LOGI(TAG, "set dns to:" IPSTR, IP2STR(&(dns.ip.u_addr.ip4)));
+    }
+
+    // esp_netif just (re)set netif_default to the uplink on this GOT_IP. If
+    // the VPN is up in route-all mode, restore the tunnel as the default
+    // route so forwarded traffic keeps going through WireGuard across DHCP
+    // lease renewals and uplink reconnects.
+    vpn_reassert_default_route();
+
+    // Initialize byte counter after getting IP (interface is ready)
+    init_byte_counter();
+
+    // Start SNTP time synchronization
+    init_sntp_if_needed();
+
+    // Re-resolve syslog server now that network is up
+    syslog_notify_connected();
+
+    // Start VPN connection if enabled
+    if (vpn_enabled) {
+        vpn_connect_task_start();
+    }
+
+    xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
+}
+
+#if CONFIG_ETH_INTERFACE
+/* Ethernet leads to the main network: as the WAN or as uplink of the bridge */
+static bool eth_is_trunk(void)
+{
+    return sta_role == NET_ROLE_OFF;
+}
+
 static void eth_event_handler(void* arg, esp_event_base_t event_base,
                                int32_t event_id, void* event_data)
 {
     if (event_base == ETH_EVENT) {
         if (event_id == ETHERNET_EVENT_CONNECTED) {
             ESP_LOGI(TAG, "Ethernet link up");
+            if (eth_role == NET_ROLE_LAN) {
+                net_bridge_port_up(BR_PORT_ETH);
+            }
+            if (eth_is_trunk()) {
+                uplink_linked = true;
+            }
         } else if (event_id == ETHERNET_EVENT_DISCONNECTED) {
             ESP_LOGI(TAG, "Ethernet link down");
-            if (vpn_connected) {
-                vpn_disconnect();
+            if (eth_role == NET_ROLE_LAN) {
+                net_bridge_port_down(BR_PORT_ETH);
             }
-            ap_connect = false;
-            xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_BIT);
+            if (eth_is_trunk()) {
+                uplink_down();
+            }
         } else if (event_id == ETHERNET_EVENT_START) {
             ESP_LOGI(TAG, "Ethernet started");
         }
-    } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_GOT_IP) {
-        ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
-        ESP_LOGI(TAG, "ETH got ip:" IPSTR, IP2STR(&event->ip_info.ip));
-        ap_connect = true;
-        my_ip = event->ip_info.ip.addr;
-        delete_portmap_tab();
-        apply_portmap_tab();
-
-        // Copy DNS from ETH to AP (or use the effective override: VPN DNS / ap_dns)
-        esp_netif_dns_info_t dns;
-        const char *eff_dns = effective_ap_dns();
-        if (eff_dns) {
-            dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(eff_dns);
-            dns.ip.type = ESP_IPADDR_TYPE_V4;
-            esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dns);
-            ESP_LOGI(TAG, "AP DNS set to %s", eff_dns);
-        } else if (esp_netif_get_dns_info(ethNetif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
-            esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dns);
-            ESP_LOGI(TAG, "set dns to:" IPSTR, IP2STR(&(dns.ip.u_addr.ip4)));
-        }
-
-        // esp_netif just (re)set netif_default to the uplink on this GOT_IP. If
-        // the VPN is up in route-all mode, restore the tunnel as the default
-        // route so forwarded traffic keeps going through WireGuard across DHCP
-        // lease renewals and uplink reconnects.
-        vpn_reassert_default_route();
-
-        init_byte_counter();
-
-        init_sntp_if_needed();
-        syslog_notify_connected();
-        if (vpn_enabled) {
-            vpn_connect_task_start();
-        }
-        xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
     }
 }
+#endif
 
-static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base,
-                                   int32_t event_id, void* event_data)
+/* The WAN interface or the bridge got an address */
+static void uplink_ip_event_handler(void* arg, esp_event_base_t event_base,
+                                    int32_t event_id, void* event_data)
 {
-    if (event_id == WIFI_EVENT_AP_START) {
-        ESP_LOGI(TAG, "AP started");
-        init_ap_netif_hooks();
-    } else if (event_id == WIFI_EVENT_AP_STACONNECTED) {
-        wifi_event_ap_staconnected_t* event = (wifi_event_ap_staconnected_t*) event_data;
-
-        /* Check if this MAC is blacklisted (reservation with IP 0.0.0.0), or
-         * unknown while "known clients only" is on */
-        if (is_mac_blocked(event->mac)) {
-            const char* name = lookup_device_name_by_mac(event->mac);
-            ESP_LOGW(TAG, "Blocked client: %02X:%02X:%02X:%02X:%02X:%02X%s%s",
-                     event->mac[0], event->mac[1], event->mac[2],
-                     event->mac[3], event->mac[4], event->mac[5],
-                     name ? " (" : "", name ? name : "");
-            esp_wifi_deauth_sta(event->aid);
-            return;
-        }
-
-        connect_count++;
-        client_stats_on_connect(event->mac);
-        const char* name = lookup_device_name_by_mac(event->mac);
-        if (name) {
-            ESP_LOGI(TAG, "Client connected: %02X:%02X:%02X:%02X:%02X:%02X (%s) - %d total",
-                     event->mac[0], event->mac[1], event->mac[2],
-                     event->mac[3], event->mac[4], event->mac[5],
-                     name, connect_count);
-        } else {
-            ESP_LOGI(TAG, "Client connected: %02X:%02X:%02X:%02X:%02X:%02X - %d total",
-                     event->mac[0], event->mac[1], event->mac[2],
-                     event->mac[3], event->mac[4], event->mac[5],
-                     connect_count);
-        }
-    } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED) {
-        wifi_event_ap_stadisconnected_t* event = (wifi_event_ap_stadisconnected_t*) event_data;
-        /* Blocked MACs are deauthed on connect without ever being counted, and
-         * that deauth raises this event. Decrement only for clients that were
-         * counted on connect — asking is_mac_blocked() here instead would miss
-         * clients blocked (or made unknown) while connected. */
-        if (client_stats_on_disconnect(event->mac) && connect_count > 0) {
-            connect_count--;
-        }
-        const char* name = lookup_device_name_by_mac(event->mac);
-        if (name) {
-            ESP_LOGI(TAG, "Client disconnected: %02X:%02X:%02X:%02X:%02X:%02X (%s) - %d remain",
-                     event->mac[0], event->mac[1], event->mac[2],
-                     event->mac[3], event->mac[4], event->mac[5],
-                     name, connect_count);
-        } else {
-            ESP_LOGI(TAG, "Client disconnected: %02X:%02X:%02X:%02X:%02X:%02X - %d remain",
-                     event->mac[0], event->mac[1], event->mac[2],
-                     event->mac[3], event->mac[4], event->mac[5],
-                     connect_count);
-        }
-    }
+    uplink_got_ip((ip_event_got_ip_t*) event_data);
 }
-#else
 
 #if WIFI_HAS_5GHZ
 /**
@@ -580,11 +614,10 @@ static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base,
  * When sta_band == STA_BAND_AUTO (or on non-5GHz chips) this just calls
  * esp_wifi_connect() directly.
  */
-static void wifi_connect_band_aware(void)
+static esp_err_t wifi_connect_band_aware(void)
 {
     if (sta_band == STA_BAND_AUTO || ssid == NULL || ssid[0] == '\0') {
-        esp_wifi_connect();
-        return;
+        return esp_wifi_connect();
     }
 
     /* Targeted scan for our SSID only */
@@ -599,22 +632,19 @@ static void wifi_connect_band_aware(void)
     esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);  /* blocking */
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Band-aware scan failed (%s), falling back", esp_err_to_name(err));
-        esp_wifi_connect();
-        return;
+        return esp_wifi_connect();
     }
 
     uint16_t ap_count = 0;
     esp_wifi_scan_get_ap_num(&ap_count);
     if (ap_count == 0) {
         ESP_LOGI(TAG, "No APs found for SSID '%s', connecting normally", ssid);
-        esp_wifi_connect();
-        return;
+        return esp_wifi_connect();
     }
 
     wifi_ap_record_t *ap_list = malloc(sizeof(wifi_ap_record_t) * ap_count);
     if (ap_list == NULL) {
-        esp_wifi_connect();
-        return;
+        return esp_wifi_connect();
     }
     esp_wifi_scan_get_ap_records(&ap_count, ap_list);
 
@@ -637,8 +667,7 @@ static void wifi_connect_band_aware(void)
     int chosen = (best_preferred >= 0) ? best_preferred : best_fallback;
     if (chosen < 0) {
         free(ap_list);
-        esp_wifi_connect();
-        return;
+        return esp_wifi_connect();
     }
 
     if (best_preferred < 0) {
@@ -664,17 +693,38 @@ static void wifi_connect_band_aware(void)
     esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
 
     free(ap_list);
-    esp_wifi_connect();
+    return esp_wifi_connect();
 }
 #endif /* WIFI_HAS_5GHZ */
 
-static inline void sta_connect(void)
+#if WIFI_HAS_5GHZ
+/* Allow both bands. The WiFi chip keeps the band mode in its own flash, so it
+ * may still be limited to one band by other firmware. Needs a started WiFi. */
+static void wifi_enable_both_bands(void)
+{
+    wifi_band_mode_t band_mode = WIFI_BAND_MODE_AUTO;
+    if (esp_wifi_get_band_mode(&band_mode) == ESP_OK && band_mode != WIFI_BAND_MODE_AUTO) {
+        esp_err_t err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+        ESP_LOGW(TAG, "WiFi was limited to %s, enabling both bands: %s",
+                 band_mode == WIFI_BAND_MODE_5G_ONLY ? "5 GHz" : "2.4 GHz", esp_err_to_name(err));
+    }
+}
+#endif
+
+static void sta_schedule_reconnect(void);
+
+static void sta_connect(void)
 {
 #if WIFI_HAS_5GHZ
-    wifi_connect_band_aware();
+    esp_err_t err = wifi_connect_band_aware();
 #else
-    esp_wifi_connect();
+    esp_err_t err = esp_wifi_connect();
 #endif
+    if (err != ESP_OK) {
+        /* No disconnect event will follow that would trigger the next attempt */
+        ESP_LOGW(TAG, "STA connect failed: %s", esp_err_to_name(err));
+        sta_schedule_reconnect();
+    }
 }
 
 static void sta_reconnect_timer_cb(void* arg)
@@ -701,25 +751,35 @@ static void sta_schedule_reconnect(void)
 static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                 int32_t event_id, void* event_data)
 {
-    esp_netif_dns_info_t dns;
-
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START)
     {
+#if WIFI_HAS_5GHZ
+        wifi_enable_both_bands();
+#endif
         sta_connect();
+    }
+    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED)
+    {
+        /* Reset backoff on successful connection */
+        sta_reconnect_delay_ms = STA_RECONNECT_INITIAL_MS;
+        esp_timer_stop(sta_reconnect_timer);
+        uplink_linked = true;
+        if (sta_role == NET_ROLE_LAN) {
+            net_bridge_port_up(BR_PORT_STA);
+        }
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED)
     {
         ESP_LOGI(TAG,"disconnected - retry to connect to the AP");
-        if (vpn_connected) {
-            vpn_disconnect();
+        if (sta_role == NET_ROLE_LAN) {
+            net_bridge_port_down(BR_PORT_STA);
         }
-        ap_connect = false;
+        uplink_down();
         if (wifi_scan_active) {
             ESP_LOGI(TAG, "scan in progress - deferring reconnect");
         } else {
             sta_schedule_reconnect();
         }
-        xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_BIT);
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_SCAN_DONE)
     {
@@ -731,65 +791,25 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
             ESP_LOGI(TAG, "scan complete");
         }
     }
-    else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP)
-    {
-        ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
-        ESP_LOGI(TAG, "got ip:" IPSTR, IP2STR(&event->ip_info.ip));
-        /* Reset backoff on successful connection */
-        sta_reconnect_delay_ms = STA_RECONNECT_INITIAL_MS;
-        esp_timer_stop(sta_reconnect_timer);
-        ap_connect = true;
-        my_ip = event->ip_info.ip.addr;
-        /* Re-enable NAPT here in case the AP cycled (channel change from
-         * band-aware scan) after the initial ip_napt_enable in app_main.
-         * Must precede the portmap restore: ip_portmap_add() is a silent
-         * no-op until NAPT has allocated its tables. */
-        if (ap_nat_enabled)
-            ip_napt_enable(my_ap_ip, 1);
-        delete_portmap_tab();
-        apply_portmap_tab();
-        const char *eff_dns = effective_ap_dns();
-        if (eff_dns) {
-            dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(eff_dns);
-            dns.ip.type = ESP_IPADDR_TYPE_V4;
-            esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dns);
-            ESP_LOGI(TAG, "AP DNS set to %s", eff_dns);
-        } else if (esp_netif_get_dns_info(wifiSTA, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
-            esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dns);
-            ESP_LOGI(TAG, "set dns to:" IPSTR, IP2STR(&(dns.ip.u_addr.ip4)));
-        }
-
-        // esp_netif just (re)set netif_default to the uplink on this GOT_IP. If
-        // the VPN is up in route-all mode, restore the tunnel as the default
-        // route so forwarded traffic keeps going through WireGuard across DHCP
-        // lease renewals and uplink reconnects.
-        vpn_reassert_default_route();
-
-        // Initialize byte counter after getting IP (interface is ready)
-        init_byte_counter();
-
-        // Start SNTP time synchronization
-        init_sntp_if_needed();
-
-        // Re-resolve syslog server now that network is up
-        syslog_notify_connected();
-
-        // Start VPN connection if enabled
-        if (vpn_enabled) {
-            vpn_connect_task_start();
-        }
-
-        xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
-    }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_START)
     {
         ESP_LOGI(TAG, "AP started");
+        if (net_lan_is_bridged()) {
+            net_bridge_port_up(BR_PORT_AP);
+            return;
+        }
         // Initialize AP netif hooks now that interface is ready
         init_ap_netif_hooks();
         /* Re-enable NAPT on every AP start: covers the initial start and any
          * restart caused by the band-aware scan forcing a channel change. */
         if (ap_nat_enabled && my_ap_ip != 0)
             ip_napt_enable(my_ap_ip, 1);
+    }
+    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STOP)
+    {
+        if (net_lan_is_bridged()) {
+            net_bridge_port_down(BR_PORT_AP);
+        }
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED)
     {
@@ -808,6 +828,9 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
         }
 
         connect_count++;
+        if (net_lan_is_bridged()) {
+            net_bridge_ap_client(event->mac, true);
+        }
         client_stats_on_connect(event->mac);
 
         /* Look up device name from DHCP reservations */
@@ -827,6 +850,9 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STADISCONNECTED)
     {
         wifi_event_ap_stadisconnected_t* event = (wifi_event_ap_stadisconnected_t*) event_data;
+        if (net_lan_is_bridged()) {
+            net_bridge_ap_client(event->mac, false);
+        }
         /* Blocked MACs are deauthed on connect without ever being counted, and
          * that deauth raises this event. Decrement only for clients that were
          * counted on connect — asking is_mac_blocked() here instead would miss
@@ -850,21 +876,24 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
         }
     }
 }
-#endif
 
-#if CONFIG_ETH_UPLINK
-/* Start the AP and move it to the configured 5 GHz channel, if any.
+#if CONFIG_ETH_INTERFACE
+/* Start the AP (WiFi client off) and move it to the configured channel, if any.
  *
- * A 5 GHz channel can't be part of the AP config: before the start,
- * esp_wifi_set_config() silently replaces it with channel 1. The AP therefore
- * starts on 2.4 GHz, where it also stays if the channel can't be used. */
+ * On dual-band chips the channel can't be part of the AP config: before the
+ * start, esp_wifi_set_config() replaces a 5 GHz channel with channel 1, and
+ * fails for a 2.4 GHz one if the band mode is still 5 GHz only. The AP therefore starts on auto, where it also
+ * stays if the channel can't be used. */
 static esp_err_t ap_wifi_start(void)
 {
     esp_err_t err = esp_wifi_start();
 #if WIFI_HAS_5GHZ
-    if (err == ESP_OK && ap_channel > 14) {
+    if (err == ESP_OK) {
+        wifi_enable_both_bands();
+    }
+    if (err == ESP_OK && ap_channel > 0) {
         /* The world-safe domain "01" does not allow an AP on 5 GHz */
-        if (strcmp(wifi_country_code, "01") == 0) {
+        if (ap_channel > 14 && strcmp(wifi_country_code, "01") == 0) {
             ESP_LOGW(TAG, "AP channel %d needs a country code (set_wifi_country), using auto", ap_channel);
             return ESP_OK;
         }
@@ -874,7 +903,7 @@ static esp_err_t ap_wifi_start(void)
         if (ch_err == ESP_OK) ch_err = esp_wifi_set_channel(ap_channel, WIFI_SECOND_CHAN_NONE);
         if (ch_err == ESP_OK) ch_err = esp_wifi_get_channel(&actual, &second);
         if (ch_err == ESP_OK && actual == ap_channel) {
-            ESP_LOGI(TAG, "AP running on channel %d (5 GHz)", actual);
+            ESP_LOGI(TAG, "AP running on channel %d (%s)", actual, actual > 14 ? "5 GHz" : "2.4 GHz");
         } else {
             ESP_LOGW(TAG, "AP channel %d not available with country code %s (0x%x), using auto",
                      ap_channel, wifi_country_code, ch_err);
@@ -887,33 +916,29 @@ static esp_err_t ap_wifi_start(void)
 
 void ap_set_enabled(bool enabled)
 {
-#if CONFIG_ETH_UPLINK
     if (enabled) {
-        ap_wifi_start();
-        if (ap_nat_enabled) {
-            ip_napt_enable(my_ap_ip, 1);
-            /* Portmaps restored while NAPT was off were dropped; re-add them */
-            delete_portmap_tab();
-            apply_portmap_tab();
-        }
-    } else {
-        connect_count = 0;
-        esp_wifi_stop();
-    }
-#else
-    if (enabled) {
-        esp_wifi_set_mode(WIFI_MODE_APSTA);
-        if (ap_nat_enabled) {
-            ip_napt_enable(my_ap_ip, 1);
-            /* Portmaps restored while NAPT was off were dropped; re-add them */
-            delete_portmap_tab();
-            apply_portmap_tab();
-        }
-    } else {
-        connect_count = 0;
-        esp_wifi_set_mode(WIFI_MODE_STA);
-    }
+#if CONFIG_ETH_INTERFACE
+        if (sta_role == NET_ROLE_OFF) {
+            ap_wifi_start();
+        } else
 #endif
+        {
+            esp_wifi_set_mode(WIFI_MODE_APSTA);
+        }
+        if (ap_nat_enabled && !net_is_bridge()) {
+            ip_napt_enable(my_ap_ip, 1);
+            /* Portmaps restored while NAPT was off were dropped; re-add them */
+            delete_portmap_tab();
+            apply_portmap_tab();
+        }
+    } else {
+        connect_count = 0;
+        if (sta_role == NET_ROLE_OFF) {
+            esp_wifi_stop();
+        } else {
+            esp_wifi_set_mode(WIFI_MODE_STA);
+        }
+    }
     ap_disabled = !enabled;
     set_config_param_int("ap_disabled", ap_disabled ? 1 : 0);
     ESP_LOGI(TAG, "AP interface %s", enabled ? "enabled" : "disabled");
@@ -928,18 +953,47 @@ static wifi_auth_mode_t get_ap_authmode(void)
     }
 }
 
-#if CONFIG_ETH_UPLINK
-void eth_init(const char* static_ip, const char* subnet_mask, const char* gateway_addr,
-              const uint8_t* ap_mac, const char* ap_ssid, const char* ap_passwd, const char* ap_ip)
+#if CONFIG_ETH_INTERFACE
+/* Install the Ethernet driver and attach it to the bridge or to a new ethNetif.
+ * esp_eth_start() brings it up. */
+static void eth_init(bool bridged)
 {
-    esp_netif_dns_info_t dnsserver;
+#if CONFIG_ETH_PHY_TYPE_W5500
+    spi_bus_config_t bus_cfg = {
+        .miso_io_num = CONFIG_ETH_W5500_MISO_GPIO,
+        .mosi_io_num = CONFIG_ETH_W5500_MOSI_GPIO,
+        .sclk_io_num = CONFIG_ETH_W5500_SCLK_GPIO,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+    };
+    ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &bus_cfg, SPI_DMA_CH_AUTO));
 
-    wifi_event_group = xEventGroupCreate();
+    spi_device_interface_config_t dev_cfg = {
+        .mode = 0,
+        .clock_speed_hz = CONFIG_ETH_W5500_CLOCK_MHZ * 1000 * 1000,
+        .spics_io_num = CONFIG_ETH_W5500_CS_GPIO,
+        .queue_size = 20,
+    };
+    eth_w5500_config_t w5500_config = ETH_W5500_DEFAULT_CONFIG(SPI2_HOST, &dev_cfg);
+    w5500_config.int_gpio_num = CONFIG_ETH_W5500_INT_GPIO;
+#if CONFIG_ETH_W5500_INT_GPIO >= 0
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err != ESP_ERR_INVALID_STATE) {  // Already installed is fine
+        ESP_ERROR_CHECK(isr_err);
+    }
+#else
+    w5500_config.poll_period_ms = CONFIG_ETH_W5500_POLL_MS;
+#endif
+    eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
+    if (bridged) {
+        mac_config.rx_task_stack_size = 6144;   // Forwards, filters and captures frames
+    }
+    esp_eth_mac_t *eth_mac = esp_eth_mac_new_w5500(&w5500_config, &mac_config);
 
-    esp_netif_init();
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-
-    // --- Ethernet uplink ---
+    eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
+    phy_config.reset_gpio_num = CONFIG_ETH_PHY_RESET_GPIO;
+    esp_eth_phy_t *phy = esp_eth_phy_new_w5500(&phy_config);
+#else
     // Power on the PHY before EMAC init (e.g. GPIO16 on WT32-ETH01)
 #if CONFIG_ETH_PHY_POWER_GPIO >= 0
     gpio_config_t phy_power_cfg = {
@@ -952,6 +1006,9 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
 #endif
 
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
+    if (bridged) {
+        mac_config.rx_task_stack_size = 6144;   // Forwards, filters and captures frames
+    }
     eth_esp32_emac_config_t emac_config = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac_config.smi_gpio.mdc_num = CONFIG_ETH_MDC_GPIO;
     emac_config.smi_gpio.mdio_num = CONFIG_ETH_MDIO_GPIO;
@@ -959,7 +1016,7 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
     emac_config.clock_config.rmii.clock_mode = EMAC_CLK_OUT;
     emac_config.clock_config.rmii.clock_gpio = CONFIG_ETH_RMII_CLK_OUTPUT_GPIO;
 #endif
-    esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
+    esp_eth_mac_t *eth_mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
 
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
     phy_config.phy_addr = CONFIG_ETH_PHY_ADDR;
@@ -969,165 +1026,210 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
 #else
     esp_eth_phy_t *phy = esp_eth_phy_new_lan87xx(&phy_config);
 #endif
+#endif
 
-    esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
-    ESP_ERROR_CHECK(esp_eth_driver_install(&config, &eth_handle));
+    esp_eth_config_t config = ETH_DEFAULT_CONFIG(eth_mac, phy);
+    esp_err_t err = esp_eth_driver_install(&config, &eth_handle);
+    if (err != ESP_OK) {
+        // Keep running without Ethernet, so the board stays reachable over the AP
+        ESP_LOGE(TAG, "Ethernet driver install failed: %s", esp_err_to_name(err));
+        eth_handle = NULL;
+    }
+#if CONFIG_ETH_PHY_TYPE_W5500
+    if (eth_handle != NULL) {
+        // The W5500 has no address of its own
+        uint8_t eth_addr[6];
+        ESP_ERROR_CHECK(esp_read_mac(eth_addr, ESP_MAC_ETH));
+        ESP_ERROR_CHECK(esp_eth_ioctl(eth_handle, ETH_CMD_S_MAC_ADDR, eth_addr));
+    }
+#endif
 
-    esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
-    ethNetif = esp_netif_new(&netif_cfg);
-    esp_netif_attach(ethNetif, esp_eth_new_netif_glue(eth_handle));
-
-    // Set DHCP client hostname (Option 12)
-    esp_netif_set_hostname(ethNetif, hostname);
-
-    // Static IP on ETH if configured
-    if (strlen(static_ip) > 0 && strlen(subnet_mask) > 0 && strlen(gateway_addr) > 0) {
-        has_static_ip = true;
-        esp_netif_ip_info_t ipInfo;
-        ipInfo.ip.addr = esp_ip4addr_aton(static_ip);
-        ipInfo.gw.addr = esp_ip4addr_aton(gateway_addr);
-        ipInfo.netmask.addr = esp_ip4addr_aton(subnet_mask);
-        esp_netif_dhcpc_stop(ethNetif);
-        esp_netif_set_ip_info(ethNetif, &ipInfo);
-        apply_portmap_tab();
-        // No DHCP to supply DNS — set it explicitly
-        esp_netif_dns_info_t static_dns = {};
-        const char *eff_dns = effective_ap_dns();
-        const char *dns_src = eff_dns ? eff_dns : DEFAULT_DNS;
-        static_dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(dns_src);
-        static_dns.ip.type = ESP_IPADDR_TYPE_V4;
-        esp_netif_set_dns_info(ethNetif, ESP_NETIF_DNS_MAIN, &static_dns);
-        ESP_LOGI(TAG, "Static IP: DNS set to %s", dns_src);
+    if (bridged) {
+        if (eth_handle != NULL) {
+            net_bridge_attach_eth(eth_handle);
+        }
+    } else {
+        esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
+        ethNetif = esp_netif_new(&netif_cfg);
+        if (eth_handle != NULL) {
+            esp_netif_attach(ethNetif, esp_eth_new_netif_glue(eth_handle));
+        }
     }
 
-    // Register ETH events
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, &eth_event_handler, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_event_handler, NULL));
+}
+#endif
 
-    // --- WiFi AP only ---
-    wifiAP = esp_netif_create_default_wifi_ap();
+/* Hostname and static address of the WAN interface */
+static void uplink_configure(void)
+{
+    // Set DHCP client hostname (Option 12)
+    esp_netif_set_hostname(uplinkNetif, hostname);
 
+    if (strlen(static_ip) == 0 || strlen(subnet_mask) == 0 || strlen(gateway_addr) == 0) {
+        return;
+    }
+    if (uplink_is_sta() && strlen(ssid) == 0) {
+        return;
+    }
+    has_static_ip = true;
+    esp_netif_ip_info_t ip_info;
+    ip_info.ip.addr = esp_ip4addr_aton(static_ip);
+    ip_info.gw.addr = esp_ip4addr_aton(gateway_addr);
+    ip_info.netmask.addr = esp_ip4addr_aton(subnet_mask);
+    esp_netif_dhcpc_stop(uplinkNetif); // Don't run a DHCP client
+    esp_netif_set_ip_info(uplinkNetif, &ip_info);
+    apply_portmap_tab();
+    // No DHCP to supply DNS — set it explicitly
+    esp_netif_dns_info_t static_dns = {};
+    const char *eff_dns = effective_ap_dns();
+    const char *dns_src = eff_dns ? eff_dns : DEFAULT_DNS;
+    static_dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(dns_src);
+    static_dns.ip.type = ESP_IPADDR_TYPE_V4;
+    esp_netif_set_dns_info(uplinkNetif, ESP_NETIF_DNS_MAIN, &static_dns);
+    ESP_LOGI(TAG, "Static IP: DNS set to %s", dns_src);
+}
+
+/* Credentials, MAC and WPA2-Enterprise settings of the WiFi client */
+static void sta_configure(void)
+{
+    if (strlen(ssid) == 0) {
+        return;
+    }
+    wifi_config_t wifi_config = { 0 };
+    //Set SSID
+    strlcpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
+    //Set password
+    if(strlen(ent_username) == 0) {
+        ESP_LOGI(TAG, "STA regular connection");
+        strlcpy((char*)wifi_config.sta.password, passwd, sizeof(wifi_config.sta.password));
+    }
+    ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config) );
+    if(strlen(ent_username) != 0) {
+        ESP_LOGI(TAG, "STA enterprise connection");
+        if(strlen(ent_identity) != 0) {
+            esp_eap_client_set_identity((uint8_t *)ent_identity, strlen(ent_identity));
+        } else {
+            esp_eap_client_set_identity((uint8_t *)ent_username, strlen(ent_username));
+        }
+        esp_eap_client_set_username((uint8_t *)ent_username, strlen(ent_username));
+        esp_eap_client_set_password((uint8_t *)passwd, strlen(passwd));
+
+        // Set TTLS phase 2 method
+        if (ttls_phase2 >= 0 && ttls_phase2 <= 3) {
+            esp_eap_client_set_ttls_phase2_method(ttls_phase2);
+        }
+
+        // Use CA certificate bundle for server validation
+#ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+        if (use_cert_bundle) {
+            esp_eap_client_use_default_cert_bundle(true);
+        }
+#endif
+
+        // Disable certificate time check
+        if (disable_time_check) {
+            esp_eap_client_set_disable_time_check(true);
+        }
+
+        esp_wifi_sta_enterprise_enable();
+    }
+
+    if (mac != NULL) {
+        ESP_ERROR_CHECK(esp_wifi_set_mac(ESP_IF_WIFI_STA, mac));
+    }
+}
+
+/* Address, DHCP server and DNS of the LAN */
+static void lan_configure(void)
+{
     my_ap_ip = esp_ip4addr_aton(ap_ip);
+
     esp_netif_ip_info_t ipInfo_ap;
     ipInfo_ap.ip.addr = my_ap_ip;
     ipInfo_ap.gw.addr = my_ap_ip;
     esp_netif_set_ip4_addr(&ipInfo_ap.netmask, 255,255,255,0);
-    esp_netif_dhcps_stop(wifiAP);
-    esp_netif_set_ip_info(wifiAP, &ipInfo_ap);
-    esp_netif_dhcps_start(wifiAP);
-
-    // WiFi AP-only event handler
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler, NULL));
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    wifi_config_t ap_config = {
-        .ap = {
-            .channel = ap_channel <= 14 ? ap_channel : 0,  // 5 GHz: see ap_wifi_start()
-            .authmode = get_ap_authmode(),
-            .ssid_hidden = ap_ssid_hidden,
-            .max_connection = AP_MAX_CONNECTIONS,
-            .beacon_interval = 100,
-        }
-    };
-    strlcpy((char*)ap_config.ap.ssid, ap_ssid, sizeof(ap_config.ap.ssid));
-    if (strlen(ap_passwd) < 8) {
-        ap_config.ap.authmode = WIFI_AUTH_OPEN;
-    } else {
-        strlcpy((char*)ap_config.ap.password, ap_passwd, sizeof(ap_config.ap.password));
-    }
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_AP, &ap_config));
-    if (ap_mac != NULL) {
-        ESP_ERROR_CHECK(esp_wifi_set_mac(ESP_IF_WIFI_AP, ap_mac));
-    }
+    esp_netif_dhcps_stop(lanNetif); // stop before setting ip
+    esp_netif_set_ip_info(lanNetif, &ipInfo_ap);
+    esp_netif_dhcps_start(lanNetif);
 
     // Enable DNS (offer) for dhcp server
     dhcps_offer_t dhcps_dns_value = OFFER_DNS;
-    esp_netif_dhcps_option(wifiAP, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &dhcps_dns_value, sizeof(dhcps_dns_value));
+    esp_netif_dhcps_option(lanNetif,ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &dhcps_dns_value, sizeof(dhcps_dns_value));
 
-    // DNS server for DHCP clients
-    const char *eff_dns = effective_ap_dns();
-    const char *dns_src = eff_dns ? eff_dns : "1.1.1.1";
-    dnsserver.ip.u_addr.ip4.addr = esp_ip4addr_aton(dns_src);
-    dnsserver.ip.type = ESP_IPADDR_TYPE_V4;
-    esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dnsserver);
-
-    if (!ap_disabled) {
-        ESP_ERROR_CHECK(ap_wifi_start());
-    } else {
-        ESP_LOGI(TAG, "AP interface disabled at boot");
-    }
-    ESP_ERROR_CHECK(esp_eth_start(eth_handle));
-
-    ESP_LOGI(TAG, "Ethernet-to-WiFi NAT Router initialized");
-}
-#else
-void wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, const char* ent_identity, const char* passwd, const char* static_ip, const char* subnet_mask, const char* gateway_addr, const uint8_t* ap_mac, const char* ap_ssid, const char* ap_passwd, const char* ap_ip)
-{
+    // Set DNS server address for DHCP clients.
+    // When no STA is configured, point clients at the AP itself so the
+    // captive-portal DNS server (if started, see start_webserver) can
+    // intercept all queries.
     esp_netif_dns_info_t dnsserver;
-    // esp_netif_dns_info_t dnsinfo;
+    if (uplink_is_eth() || strlen(ssid) > 0) {
+        const char *eff_dns = effective_ap_dns();
+        const char *dns_src = eff_dns ? eff_dns : "1.1.1.1";
+        dnsserver.ip.u_addr.ip4.addr = esp_ip4addr_aton(dns_src);
+    } else {
+        dnsserver.ip.u_addr.ip4.addr = my_ap_ip;
+    }
+    dnsserver.ip.type = ESP_IPADDR_TYPE_V4;
+    esp_netif_set_dns_info(lanNetif, ESP_NETIF_DNS_MAIN, &dnsserver);
+}
+
+/* Address of the device in the bridged network */
+static void get_bridge_mac(uint8_t out[6])
+{
+    if (sta_role == NET_ROLE_LAN) {
+        // The only address the WiFi client can use
+        ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, out));
+        return;
+    }
+#if CONFIG_ETH_INTERFACE
+    if (net_is_bridge() && eth_handle != NULL &&
+        esp_eth_ioctl(eth_handle, ETH_CMD_G_MAC_ADDR, out) == ESP_OK) {
+        return;
+    }
+#endif
+    if (esp_wifi_get_mac(WIFI_IF_AP, out) != ESP_OK) {
+        ESP_ERROR_CHECK(esp_read_mac(out, ESP_MAC_WIFI_SOFTAP));
+    }
+}
+
+/* Create and start the interfaces according to their roles */
+static void network_init(void)
+{
+    const bool sta_active = (sta_role != NET_ROLE_OFF);
 
     wifi_event_group = xEventGroupCreate();
 
     esp_netif_init();
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    wifiAP = esp_netif_create_default_wifi_ap();
-    wifiSTA = esp_netif_create_default_wifi_sta();
-
-    // Set DHCP client hostname (Option 12)
-    esp_netif_set_hostname(wifiSTA, hostname);
-
-    esp_netif_ip_info_t ipInfo_sta;
-    if ((strlen(ssid) > 0) && (strlen(static_ip) > 0) && (strlen(subnet_mask) > 0) && (strlen(gateway_addr) > 0)) {
-        has_static_ip = true;
-        ipInfo_sta.ip.addr = esp_ip4addr_aton(static_ip);
-        ipInfo_sta.gw.addr = esp_ip4addr_aton(gateway_addr);
-        ipInfo_sta.netmask.addr = esp_ip4addr_aton(subnet_mask);
-        esp_netif_dhcpc_stop(wifiSTA); // Don't run a DHCP client
-        esp_netif_set_ip_info(wifiSTA, &ipInfo_sta);
-        apply_portmap_tab();
-        // No DHCP to supply DNS — set it explicitly
-        esp_netif_dns_info_t static_dns = {};
-        const char *eff_dns = effective_ap_dns();
-        const char *dns_src = eff_dns ? eff_dns : DEFAULT_DNS;
-        static_dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(dns_src);
-        static_dns.ip.type = ESP_IPADDR_TYPE_V4;
-        esp_netif_set_dns_info(wifiSTA, ESP_NETIF_DNS_MAIN, &static_dns);
-        ESP_LOGI(TAG, "Static IP: DNS set to %s", dns_src);
+    if (net_is_bridge()) {
+        uplinkNetif = net_bridge_create();
+    } else {
+        lanNetif = net_lan_is_bridged() ? net_bridge_create() : esp_netif_create_default_wifi_ap();
+    }
+    if (uplink_is_sta()) {
+        wifiSTA = uplinkNetif = esp_netif_create_default_wifi_sta();
+    }
+#if CONFIG_ETH_INTERFACE
+    if (eth_role != NET_ROLE_OFF) {
+        eth_init(eth_role == NET_ROLE_LAN);
+    }
+    if (uplink_is_eth()) {
+        uplinkNetif = ethNetif;
+    }
+#endif
+    uplink_configure();
+    if (lanNetif != NULL) {
+        lan_configure();
     }
 
-    my_ap_ip = esp_ip4addr_aton(ap_ip);
-
-    esp_netif_ip_info_t ipInfo_ap;
-    ipInfo_ap.ip.addr = my_ap_ip;
-    ipInfo_ap.gw.addr = my_ap_ip;
-    esp_netif_set_ip4_addr(&ipInfo_ap.netmask, 255,255,255,0);
-    esp_netif_dhcps_stop(wifiAP); // stop before setting ip WifiAP
-    esp_netif_set_ip_info(wifiAP, &ipInfo_ap);
-    esp_netif_dhcps_start(wifiAP);
-
-    esp_event_handler_instance_t instance_any_id;
-    esp_event_handler_instance_t instance_got_ip;
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT,
-                                                        ESP_EVENT_ANY_ID,
-                                                        &wifi_event_handler,
-                                                        NULL,
-                                                        &instance_any_id));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
-                                                        IP_EVENT_STA_GOT_IP,
-                                                        &wifi_event_handler,
-                                                        NULL,
-                                                        &instance_got_ip));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, uplink_is_sta() ? IP_EVENT_STA_GOT_IP : IP_EVENT_ETH_GOT_IP,
+                                               &uplink_ip_event_handler, NULL));
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    /* ESP WIFI CONFIG */
-    wifi_config_t wifi_config = { 0 };
-        wifi_config_t ap_config = {
+    wifi_config_t ap_config = {
         .ap = {
             .channel = 0,
             .authmode = get_ap_authmode(),
@@ -1136,117 +1238,61 @@ void wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, c
             .beacon_interval = 100,
         }
     };
-
-    strlcpy((char*)ap_config.sta.ssid, ap_ssid, sizeof(ap_config.sta.ssid));
+#if CONFIG_ETH_INTERFACE && !WIFI_HAS_5GHZ
+    if (!sta_active) {
+        ap_config.ap.channel = ap_channel;  // Dual-band chips: see ap_wifi_start()
+    }
+#endif
+    strlcpy((char*)ap_config.ap.ssid, ap_ssid, sizeof(ap_config.ap.ssid));
     if (strlen(ap_passwd) < 8) {
         ap_config.ap.authmode = WIFI_AUTH_OPEN;
     } else {
-	    strlcpy((char*)ap_config.sta.password, ap_passwd, sizeof(ap_config.sta.password));
+        strlcpy((char*)ap_config.ap.password, ap_passwd, sizeof(ap_config.ap.password));
     }
 
-    // Always use APSTA mode so WiFi scanning works even without an uplink configured
-    ESP_ERROR_CHECK(esp_wifi_set_mode(ap_disabled ? WIFI_MODE_STA : WIFI_MODE_APSTA));
+    // With the WiFi client, always use APSTA mode so scanning works even
+    // without an uplink configured
+    wifi_mode_t mode = !sta_active ? WIFI_MODE_AP : ap_disabled ? WIFI_MODE_STA : WIFI_MODE_APSTA;
+    ESP_ERROR_CHECK(esp_wifi_set_mode(mode));
 
-    if (strlen(ssid) > 0) {
-        //Set SSID
-        strlcpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
-        //Set password
-        if(strlen(ent_username) == 0) {
-            ESP_LOGI(TAG, "STA regular connection");
-            strlcpy((char*)wifi_config.sta.password, passwd, sizeof(wifi_config.sta.password));
-        }
-        ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config) );
-        if(strlen(ent_username) != 0) {
-            ESP_LOGI(TAG, "STA enterprise connection");
-            if(strlen(ent_identity) != 0) {
-                esp_eap_client_set_identity((uint8_t *)ent_identity, strlen(ent_identity));
-            } else {
-                esp_eap_client_set_identity((uint8_t *)ent_username, strlen(ent_username));
-            }
-            esp_eap_client_set_username((uint8_t *)ent_username, strlen(ent_username));
-            esp_eap_client_set_password((uint8_t *)passwd, strlen(passwd));
-
-            // Set TTLS phase 2 method
-            if (ttls_phase2 >= 0 && ttls_phase2 <= 3) {
-                esp_eap_client_set_ttls_phase2_method(ttls_phase2);
-            }
-
-            // Use CA certificate bundle for server validation
-#ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
-            if (use_cert_bundle) {
-                esp_eap_client_use_default_cert_bundle(true);
-            }
-#endif
-
-            // Disable certificate time check
-            if (disable_time_check) {
-                esp_eap_client_set_disable_time_check(true);
-            }
-
-            esp_wifi_sta_enterprise_enable();
-        }
-
-        if (mac != NULL) {
-            ESP_ERROR_CHECK(esp_wifi_set_mac(ESP_IF_WIFI_STA, mac));
-        }
+    if (sta_active) {
+        sta_configure();
     }
-
-    if (!ap_disabled) {
+    if (mode != WIFI_MODE_STA) {
         ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_AP, &ap_config));
         if (ap_mac != NULL) {
             ESP_ERROR_CHECK(esp_wifi_set_mac(ESP_IF_WIFI_AP, ap_mac));
         }
     }
 
-
-    // Enable DNS (offer) for dhcp server
-    dhcps_offer_t dhcps_dns_value = OFFER_DNS;
-    esp_netif_dhcps_option(wifiAP,ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &dhcps_dns_value, sizeof(dhcps_dns_value));
-
-    // Set DNS server address for DHCP clients.
-    // When no STA is configured, point clients at the AP itself so the
-    // captive-portal DNS server (if started, see start_webserver) can
-    // intercept all queries.
-    if (strlen(ssid) > 0) {
-        const char *eff_dns = effective_ap_dns();
-        const char *dns_src = eff_dns ? eff_dns : "1.1.1.1";
-        dnsserver.ip.u_addr.ip4.addr = esp_ip4addr_aton(dns_src);
-    } else {
-        dnsserver.ip.u_addr.ip4.addr = my_ap_ip;
+    if (net_lan_is_bridged()) {
+        uint8_t bridge_mac[6];
+        get_bridge_mac(bridge_mac);
+        net_bridge_start(bridge_mac);
+        if (lanNetif != NULL) {
+            init_ap_netif_hooks();
+        }
     }
-    dnsserver.ip.type = ESP_IPADDR_TYPE_V4;
-    esp_netif_set_dns_info(wifiAP, ESP_NETIF_DNS_MAIN, &dnsserver);
 
-    // esp_netif_get_dns_info(ESP_IF_WIFI_AP, ESP_NETIF_DNS_MAIN, &dnsinfo);
-    // ESP_LOGI(TAG, "DNS IP:" IPSTR, IP2STR(&dnsinfo.ip.u_addr.ip4));
+    if (sta_active) {
+        ESP_ERROR_CHECK(esp_wifi_start());
+    }
+#if CONFIG_ETH_INTERFACE
+    else if (!ap_disabled) {
+        ESP_ERROR_CHECK(ap_wifi_start());
+    } else {
+        ESP_LOGI(TAG, "AP interface disabled at boot");
+    }
+    if (eth_handle != NULL) {
+        ESP_ERROR_CHECK(esp_eth_start(eth_handle));
+    }
+#endif
 
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    if (strlen(ssid) > 0) {
-        ESP_LOGI(TAG, "wifi_init_apsta finished.");
+    if (sta_active && strlen(ssid) > 0) {
         ESP_LOGI(TAG, "connect to ap SSID: %s ", ssid);
-    } else {
-        ESP_LOGI(TAG, "wifi_init_ap with default finished.");
     }
+    ESP_LOGI(TAG, "Network initialized: %s", net_mode_name(sta_role, eth_role));
 }
-#endif
-
-#if !CONFIG_ETH_UPLINK
-uint8_t* mac = NULL;
-char* ssid = NULL;
-char* ent_username = NULL;
-char* ent_identity = NULL;
-char* passwd = NULL;
-#endif
-char* static_ip = NULL;
-char* subnet_mask = NULL;
-char* gateway_addr = NULL;
-uint8_t* ap_mac = NULL;
-char* ap_ssid = NULL;
-char* ap_passwd = NULL;
-char* ap_ip = NULL;
-char* ap_dns = NULL;
-char* hostname = NULL;
 
 char* param_set_default(const char* def_val) {
     char * retval = malloc(strlen(def_val)+1);
@@ -1379,12 +1425,12 @@ void app_main(void)
     ESP_LOGI(TAG, "Command history disabled");
 #endif
 
-#if !CONFIG_ETH_UPLINK
     get_config_param_blob("mac", &mac, 6);
     get_config_param_str("ssid", &ssid);
     if (ssid == NULL) {
         ssid = param_set_default("");
     }
+    net_roles_load(ssid[0] != '\0');
     get_config_param_str("ent_username", &ent_username);
     if (ent_username == NULL) {
         ent_username = param_set_default("");
@@ -1397,7 +1443,6 @@ void app_main(void)
     if (passwd == NULL) {
         passwd = param_set_default("");
     }
-#endif
     get_config_param_str("static_ip", &static_ip);
     if (static_ip == NULL) {
         static_ip = param_set_default("");
@@ -1563,7 +1608,7 @@ void app_main(void)
         ESP_LOGI(TAG, "AP auth mode: %s", ap_authmode == 1 ? "WPA2" : "WPA3");
     }
 
-#if CONFIG_ETH_UPLINK
+#if CONFIG_ETH_INTERFACE
     // Load AP channel setting from NVS (default 0 = auto)
     int channel_setting = 0;
     if (get_config_param_int("ap_channel", &channel_setting) == ESP_OK) {
@@ -1586,7 +1631,7 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "WiFi country code: %s", wifi_country_code);
 
-#if WIFI_HAS_5GHZ && !CONFIG_ETH_UPLINK
+#if WIFI_HAS_5GHZ
     // Load STA band preference from NVS (default 0 = auto)
     int sta_band_setting = STA_BAND_AUTO;
     if (get_config_param_int("sta_band", &sta_band_setting) == ESP_OK) {
@@ -1599,7 +1644,6 @@ void app_main(void)
     }
 #endif
 
-#if !CONFIG_ETH_UPLINK
     // Load WPA2-Enterprise settings from NVS (defaults: 0)
     int eap_setting = 0;
     if (get_config_param_int("eap_method", &eap_setting) == ESP_OK) {
@@ -1617,7 +1661,6 @@ void app_main(void)
     if (get_config_param_int("no_time_chk", &time_check_setting) == ESP_OK) {
         disable_time_check = (int32_t)time_check_setting;
     }
-#endif
 
     // Load WireGuard VPN settings from NVS
     int vpn_setting = 0;
@@ -1676,20 +1719,14 @@ void app_main(void)
         ESP_LOGI(TAG, "VPN enabled, MSS=%u PMTU=%u pre-set", ap_mss_clamp, ap_pmtu);
     }
 
-#if !CONFIG_ETH_UPLINK
     /* Create one-shot timer for STA reconnect backoff */
     const esp_timer_create_args_t reconnect_timer_args = {
         .callback = sta_reconnect_timer_cb,
         .name = "sta_reconnect",
     };
     ESP_ERROR_CHECK(esp_timer_create(&reconnect_timer_args, &sta_reconnect_timer));
-#endif
 
-#if CONFIG_ETH_UPLINK
-    eth_init(static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
-#else
-    wifi_init(mac, ssid, ent_username, ent_identity, passwd, static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
-#endif
+    network_init();
 
     // Initialise addressable LED strip (if configured)
     led_strip_status_init();
@@ -1721,7 +1758,9 @@ void app_main(void)
     pthread_t t1;
     pthread_create(&t1, NULL, led_status_thread, NULL);
 
-    if (!ap_disabled) {
+    if (net_is_bridge()) {
+        ESP_LOGI(TAG, "NAT is not used in bridge mode");
+    } else if (!ap_disabled || net_lan_is_bridged()) {
         if (ap_nat_enabled) {
             ip_napt_enable(my_ap_ip, 1);
             /* The uplink may have got its IP before NAPT allocated its
@@ -1758,6 +1797,10 @@ void app_main(void)
     if (hostname && hostname[0]) {
         esp_err_t merr = mdns_init();
         if (merr == ESP_OK) {
+            if (lanNetif != NULL && net_lan_is_bridged()) {
+                // The bridge raises none of the events that enable the others
+                mdns_netif_action(lanNetif, MDNS_EVENT_ENABLE_IP4);
+            }
             mdns_hostname_set(hostname);
             mdns_instance_name_set(hostname);
             if (strcmp(web_disabled, "0") == 0) {
@@ -1807,16 +1850,14 @@ void app_main(void)
            "Use UP/DOWN arrows to navigate through command history.\n"
            "Press TAB when typing command name to auto-complete.\n");
 
-#if CONFIG_ETH_UPLINK
-    printf("\nESP32 Ethernet-to-WiFi NAT Router\n"
-           "Configure AP using 'set_ap' and restart.\n");
-#else
-    if (strlen(ssid) == 0) {
+    printf("\nMode: %s\n", net_mode_name(sta_role, eth_role));
+    if (sta_role == NET_ROLE_OFF) {
+        printf("Configure AP using 'set_ap' and restart.\n");
+    } else if (strlen(ssid) == 0) {
          printf("\n"
                "Unconfigured WiFi\n"
                "Configure using 'set_sta' and 'set_ap' and restart.\n");
     }
-#endif
 
     /* Figure out if the terminal supports escape sequences */
     int probe_status = linenoiseProbe();

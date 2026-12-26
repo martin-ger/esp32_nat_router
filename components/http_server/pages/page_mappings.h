@@ -172,20 +172,22 @@ Allow only known clients</label> \
 </thead>\
 <tbody>"
 
-#if CONFIG_ETH_UPLINK
-#define PORTMAP_IFACE_OPTIONS "<option value='STA'>ETH (Ethernet)</option><option value='VPN'>VPN</option>"
-#else
-#define PORTMAP_IFACE_OPTIONS "<option value='STA'>STA (WiFi)</option><option value='VPN'>VPN</option>"
-#endif
+/* The uplink option is submitted as STA for either interface */
+#define PORTMAP_UPLINK_OPTION_STA "<option value='STA'>STA (WiFi)</option>"
+#define PORTMAP_UPLINK_OPTION_ETH "<option value='STA'>ETH (Ethernet)</option>"
 
-/* After portmap tbody to end */
-#define MAPPINGS_CHUNK_PORTFWD_TAIL "\
+/* After portmap tbody to end. PORTFWD_FORM ends inside the interface selection, where the
+ * uplink option goes. */
+#define MAPPINGS_CHUNK_PORTFWD_FORM "\
 </tbody>\
 </table>\
 <h2>Add Port Forwards</h2>\
 <form action='/mappings' method='GET'>\
 <table>\
-<tr><td>Interface</td><td><select name='iface'>" PORTMAP_IFACE_OPTIONS "</select></td></tr>\
+<tr><td>Interface</td><td><select name='iface'>"
+
+#define MAPPINGS_CHUNK_PORTFWD_TAIL "\
+<option value='VPN'>VPN</option></select></td></tr>\
 <tr><td>Protocol</td><td><select name='proto'><option value='TCP'>TCP</option><option value='UDP'>UDP</option></select></td></tr>\
 <tr><td>External Port</td><td><input type='number' name='ext_port' min='1' max='65535' placeholder='8080'/></td></tr>\
 <tr><td>Internal IP</td><td><input type='text' name='int_ip' placeholder='IP or device name'/></td></tr>\

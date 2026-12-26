@@ -9,6 +9,7 @@
 #pragma once
 
 #include "router_config.h"
+#include "net_roles.h"
 #include "client_stats.h"
 #include "dhcp_reservations.h"
 #include "portmap.h"

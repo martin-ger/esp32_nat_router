@@ -19,6 +19,8 @@ extern "C" {
 
 #if CONFIG_ETH_PHY_TYPE_IP101
 #define ETH_PHY_NAME "IP101"
+#elif CONFIG_ETH_PHY_TYPE_W5500
+#define ETH_PHY_NAME "W5500"
 #else
 #define ETH_PHY_NAME "LAN8720"
 #endif
@@ -117,6 +119,11 @@ void format_boot_time(char *buf, size_t buf_len);
 
 // AP netif hook functions (for future use)
 void init_ap_netif_hooks(void);
+
+/* Firewall, packet capture and traffic counters for a frame passing a port of
+ * the transparent bridge. acl_list: ACL_TO_ESP/ACL_FROM_ESP on the uplink port,
+ * ACL_TO_AP/ACL_FROM_AP on the others. Returns false if it must be dropped. */
+bool bridge_frame_filter(uint8_t acl_list, void *frame, uint16_t len);
 
 #ifdef __cplusplus
 }

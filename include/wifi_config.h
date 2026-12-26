@@ -29,12 +29,10 @@ extern "C" {
 extern uint8_t sta_band;   /* STA_BAND_AUTO / STA_BAND_2G / STA_BAND_5G */
 #endif
 
-#if !CONFIG_ETH_UPLINK
 extern char* ssid;
 extern char* ent_username;
 extern char* ent_identity;
 extern char* passwd;
-#endif
 extern char* static_ip;
 extern char* subnet_mask;
 extern char* gateway_addr;
@@ -61,8 +59,9 @@ extern uint8_t ap_known_only;
 // AP auth mode (0 = WPA2/WPA3, 1 = WPA2 only, 2 = WPA3 only)
 extern uint8_t ap_authmode;
 
-#if CONFIG_ETH_UPLINK
-// AP WiFi channel (0 = auto, otherwise a fixed channel; ETH_UPLINK only)
+#if CONFIG_ETH_INTERFACE
+// AP WiFi channel (0 = auto, otherwise a fixed channel). Only used while the
+// WiFi client is off: with it, the AP has to follow the channel of the uplink.
 extern uint8_t ap_channel;
 
 #if WIFI_HAS_5GHZ
@@ -84,19 +83,15 @@ static inline bool ap_channel_is_valid(int ch)
 }
 #endif
 
-#if !CONFIG_ETH_UPLINK
 // WPA2-Enterprise settings
 extern int32_t eap_method;          // 0=Auto, 1=PEAP, 2=TTLS, 3=TLS
 extern int32_t ttls_phase2;         // 0=MSCHAPv2, 1=MSCHAP, 2=PAP, 3=CHAP
 extern int32_t use_cert_bundle;     // 0=off, 1=on
 extern int32_t disable_time_check;  // 0=off, 1=on
-#endif
 
 void preprocess_string(char* str);
-#if !CONFIG_ETH_UPLINK
 int set_sta(int argc, char **argv);
 int set_sta_mac(int argc, char **argv);
-#endif
 int set_sta_static(int argc, char **argv);
 int set_ap(int argc, char **argv);
 int set_ap_mac(int argc, char **argv);

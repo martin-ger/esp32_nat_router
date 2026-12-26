@@ -6,6 +6,7 @@
 
 #include <string.h>
 #include <strings.h>
+#include "net_bridge.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "lwip/ip4_addr.h"
@@ -292,6 +293,12 @@ int get_connected_clients(connected_client_t *clients, int max_clients) {
                 }
                 break;
             }
+        }
+
+        if (!clients[count].has_ip) {
+            // In a bridge the address comes from another DHCP server
+            clients[count].ip = net_bridge_lookup_ip(sta->mac);
+            clients[count].has_ip = clients[count].ip != 0;
         }
 
         // Look up device name in DHCP reservations (overrides DHCP hostname)

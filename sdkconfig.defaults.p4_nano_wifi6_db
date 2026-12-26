@@ -15,6 +15,16 @@ CONFIG_ETH_PHY_RESET_GPIO=51
 CONFIG_ETH_MDC_GPIO=31
 CONFIG_ETH_MDIO_GPIO=52
 
+# Room for 30 full frames: bursts from a 100 Mbit/s network arrive faster than
+# the WiFi side takes them (48 KB, the default holds 6 frames)
+CONFIG_ETH_DMA_BUFFER_SIZE=1600
+CONFIG_ETH_DMA_RX_BUFFER_NUM=30
+
+# ESP-Hosted waits in 1 ms steps for the co-processor to take more frames. At the
+# default 100 Hz a step is 0 ticks, so it gives up at once and drops about 10
+# frames each time: downloads over the AP fall below 1 Mbit/s.
+CONFIG_FREERTOS_HZ=1000
+
 # ESP32-C5 co-processor on SDIO slot 1, 4-bit
 CONFIG_SLAVE_IDF_TARGET_ESP32C5=y
 CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5=y
@@ -36,3 +46,6 @@ CONFIG_WIFI_RMT_DYNAMIC_RX_BUFFER_NUM=64
 CONFIG_WIFI_RMT_DYNAMIC_TX_BUFFER_NUM=64
 CONFIG_WIFI_RMT_TX_BA_WIN=32
 CONFIG_WIFI_RMT_RX_BA_WIN=32
+
+# WPA2-Enterprise uplink, off by default in ESP-Hosted 3.x
+CONFIG_ESP_HOSTED_HOST_FEAT_WIFI_EXT_ENT=y

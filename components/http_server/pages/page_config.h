@@ -47,21 +47,16 @@ small { display: block; color: #888; font-size: 0.85rem; margin-top: 0.5rem; lin
 </div>"
 
 /* After logout section */
-#define CONFIG_CHUNK_SCRIPT "\
-</div>\
-<script>\
-var qs = window.location.search.substr(1);\
-var formSubmitted = qs.indexOf('ap_ssid=') !== -1 || (qs.indexOf('ssid=') !== -1 && qs.indexOf('password=') !== -1) || qs.indexOf('staticip=') !== -1 || qs.indexOf('reset=') !== -1 || qs.indexOf('disable_interface=') !== -1;\
-if (formSubmitted) {\
-document.getElementById('container').style.display = 'none';\
-document.body.innerHTML ='<div id=\"container\"><h1>Configuration</h1><p style=\"text-align:center; margin: 2rem 0; color: #00d9ff;\">Settings saved! Rebooting...</p></div>';\
-setTimeout(\"location.href = '/'\", 10000);\
-}\
-</script>"
+#define CONFIG_CHUNK_HEAD_END "</div>"
+
+/* Rows without effect in the current mode. They are hidden rather than left
+ * out, so that saving the form keeps their settings. */
+#define CONFIG_CHUNK_HIDE_ROUTER_ROWS "<style>.router-only{display:none}</style>"
+#define CONFIG_CHUNK_HIDE_CHANNEL_ROW "<style>.no-sta{display:none}</style>"
 
 /* AP Settings section - uses %s for: ap_ssid, ap_ip, ap_hostname, ap_dns, ap_mac, ap_en_checked, open_checked, hidden_checked */
-/* ETH_UPLINK builds add an extra %d for ap_channel */
-#if CONFIG_ETH_UPLINK
+/* Boards with Ethernet add an extra %d for ap_channel */
+#if CONFIG_ETH_INTERFACE
 #if WIFI_HAS_5GHZ
 #define CONFIG_AP_CHANNEL_ATTR "max='165'"
 #define CONFIG_AP_CHANNEL_HINT "0 = auto, 2.4 GHz: 1-13, 5 GHz: 36-48, 149-165 in steps of 4; 5 GHz needs a country code, see set_wifi_country"
@@ -70,7 +65,7 @@ setTimeout(\"location.href = '/'\", 10000);\
 #define CONFIG_AP_CHANNEL_HINT "0 = auto"
 #endif
 #define CONFIG_CHUNK_AP_CHANNEL_ROW \
-"<tr><td>Channel</td><td><input type='number' name='ap_channel' min='0' " CONFIG_AP_CHANNEL_ATTR " value='%d' style='width:4em'/> <span style='color:#888;font-size:0.85rem;'>(" CONFIG_AP_CHANNEL_HINT ")</span></td></tr>"
+"<tr class='no-sta'><td>Channel</td><td><input type='number' name='ap_channel' min='0' " CONFIG_AP_CHANNEL_ATTR " value='%d' style='width:4em'/> <span style='color:#888;font-size:0.85rem;'>(" CONFIG_AP_CHANNEL_HINT ")</span></td></tr>"
 #else
 #define CONFIG_CHUNK_AP_CHANNEL_ROW ""
 #endif
@@ -80,20 +75,34 @@ setTimeout(\"location.href = '/'\", 10000);\
 <table>\
 <tr><td>SSID</td><td><input type='text' name='ap_ssid' value='%s' placeholder='Network name'/></td></tr>\
 <tr><td>Password</td><td><input type='password' id='ap_pw' name='ap_password' placeholder='unchanged' oninput=\"document.getElementById('ap_op').checked=false;\"/></td></tr>\
-<tr><td>AP IP Address</td><td><input type='text' name='ap_ip_addr' value='%s' placeholder='192.168.4.1'/></td></tr>\
+<tr class='router-only'><td>AP IP Address</td><td><input type='text' name='ap_ip_addr' value='%s' placeholder='192.168.4.1'/></td></tr>\
 <tr><td>Hostname</td><td><input type='text' name='ap_hostname' value='%s' placeholder='esp32-nat-router' maxlength='32' pattern='[A-Za-z0-9-]*'/></td></tr>\
-<tr><td>DNS Server</td><td><input type='text' name='ap_dns' value='%s' placeholder='empty = use upstream DNS'/></td></tr>\
+<tr class='router-only'><td>DNS Server</td><td><input type='text' name='ap_dns' value='%s' placeholder='empty = use upstream DNS'/></td></tr>\
 <tr><td>MAC Address</td><td><input type='text' name='ap_mac' value='%s' placeholder='AA:BB:CC:DD:EE:FF'/></td></tr>\
 " CONFIG_CHUNK_AP_CHANNEL_ROW "\
 <tr><td>Security</td><td><select name='ap_auth'><option value='0' %s>WPA2/WPA3</option><option value='1' %s>WPA2 only</option><option value='2' %s>WPA3 only</option></select></td></tr>\
-<tr><td>NAT</td><td><input type='checkbox' name='ap_nat' value='1' %s> <span style='color:#888;font-size:0.85rem;'>Enabled (uncheck for routed mode)</span></td></tr>\
+<tr class='router-only'><td>NAT</td><td><input type='checkbox' name='ap_nat' value='1' %s> <span style='color:#888;font-size:0.85rem;'>Enabled (uncheck for routed mode)</span></td></tr>\
 <tr><td>Enabled</td><td><input type='checkbox' name='ap_enabled' value='1' %s> <span style='color:#888;font-size:0.85rem;'>AP interface active</span></td></tr>\
 <tr><td>Options</td><td><input type='checkbox' id='ap_op' name='ap_open' value='1' %s onchange=\"if(this.checked)document.getElementById('ap_pw').value='';\"> <span style='color:#888;font-size:0.85rem;'>Open (no password)</span> &nbsp; <input type='checkbox' name='ap_hidden' value='1' %s> <span style='color:#888;font-size:0.85rem;'>Hidden SSID</span></td></tr>\
 <tr><td></td><td><input type='submit' value='Save &amp; Reboot' class='ok-button'/></td></tr>\
 </table>\
 </form>"
 
-#if !CONFIG_ETH_UPLINK
+/* Operating mode, the options are inserted between the two */
+#define CONFIG_CHUNK_MODE_HEAD "\
+<h2>Operating Mode</h2>\
+<form action='' method='GET'>\
+<table>\
+<tr><td>Mode</td><td><select name='mode'>"
+#define CONFIG_CHUNK_MODE_TAIL "</select></td></tr>\
+<tr><td></td><td><span style='color:#888;font-size:0.85rem;'>A bridge has no NAT, VPN or DHCP server. Devices get their addresses from the network it connects to, and so does this one. The WiFi client settings are shown in modes that use it.</span></td></tr>\
+<tr><td></td><td><input type='submit' value='Save &amp; Reboot' class='ok-button'/></td></tr>\
+</table>\
+</form>"
+
+/* Shown on pages whose settings have no effect in a bridge */
+#define BRIDGE_MODE_NOTE "<p style='color:#ffc107;'>Bridge mode: NAT, port forwarding, DHCP reservations and VPN are not used. The settings are kept.</p>"
+
 /* STA band preference row (5 GHz capable targets only) */
 /* Uses %s x3 for: auto_selected, 2.4_selected, 5_selected */
 #if WIFI_HAS_5GHZ
@@ -142,7 +151,6 @@ setTimeout(\"location.href = '/'\", 10000);\
 <tr><td></td><td><input type='submit' value='Save &amp; Reboot' class='ok-button'/></td></tr>\
 </table>\
 </form>"
-#endif
 
 /* Static IP section - uses %s for: static_ip, subnet_mask, gateway */
 #define CONFIG_CHUNK_STATIC "\
@@ -223,7 +231,7 @@ setTimeout(\"location.href = '/'\", 10000);\
 /* Device management and footer */
 #define CONFIG_CHUNK_TAIL "\
 <h2>Device Management</h2>\
-<div id='mainContent'>\
+<div>\
 <h3 style='font-size:1rem;color:#aaa;margin:1rem 0 0.5rem;'>Firmware Update (OTA)</h3>"
 
 /* OTA info (running partition, version) is streamed dynamically here */
@@ -267,12 +275,6 @@ setTimeout(\"location.href = '/'\", 10000);\
 </table>\
 </form>\
 </div>\
-<div id='rebootScreen' style='display:none;text-align:center;padding:2rem 0;'>\
-<h2 style='color:#4caf50;margin-bottom:1rem;' id='rebootTitle'>Success</h2>\
-<p style='font-size:1.1rem;margin-bottom:0.5rem;' id='rebootMsg'>The device is rebooting...</p>\
-<p style='font-size:1.5rem;font-weight:bold;color:#00d9ff;' id='countdown'></p>\
-<p style='color:#888;font-size:0.9rem;'>Redirecting to home page...</p>\
-</div>\
 <script>\
 document.getElementById('otaFile').addEventListener('change',function(){document.getElementById('otaFileName').textContent=this.files[0]?this.files[0].name:'Choose .bin file...';});\
 function uploadOTA(){\
@@ -287,12 +289,7 @@ xhr.upload.onprogress=function(e){if(e.lengthComputable){var pct=Math.round(e.lo
 xhr.onload=function(){\
 try{var d=JSON.parse(xhr.responseText);\
 if(d.ok){\
-document.getElementById('mainContent').style.display='none';\
-document.getElementById('rebootScreen').style.display='block';\
-document.getElementById('rebootTitle').textContent='Firmware Updated';\
-document.getElementById('rebootMsg').textContent='The device is rebooting with new firmware.';\
-var c=10;var el=document.getElementById('countdown');\
-var t=setInterval(function(){c--;el.textContent=c;if(c<=0){clearInterval(t);window.location.href='/';}},1000);\
+rebootWait('Firmware updated.');\
 }else{\
 document.getElementById('otaBarFill').style.width='0';document.getElementById('otaBar').style.display='none';\
 document.getElementById('otaStatus').innerHTML='<span style=\"color:#ff5252;\">'+d.msg+'</span>';\
@@ -337,12 +334,7 @@ fetch('/api/config-import',{method:'POST',body:r.result,headers:hdrs})\
 .then(function(res){return res.json();})\
 .then(function(d){\
 if(d.ok){\
-document.getElementById('mainContent').style.display='none';\
-document.getElementById('rebootScreen').style.display='block';\
-document.getElementById('rebootTitle').textContent='Config Imported';\
-document.getElementById('rebootMsg').textContent='The device is rebooting to apply the new configuration.';\
-var c=5;var el=document.getElementById('countdown');\
-var t=setInterval(function(){c--;el.textContent=c;if(c<=0){clearInterval(t);window.location.href='/';}},1000);\
+rebootWait('Configuration imported.');\
 }else{\
 document.getElementById('importStatus').innerHTML='<span style=\"color:#ff5252;\">'+d.msg+'</span>';\
 }\
@@ -353,8 +345,7 @@ r.readAsText(f);\
 </script>\
 "
 
-/* Danger Zone section - uses %s for: web_bind_ap_chk, web_bind_sta_chk, web_bind_vpn_chk.
- * ETH_UPLINK variant labels the uplink checkbox "ETH" instead of "STA". */
+/* Danger Zone section - see CONFIG_CHUNK_DANGER below for the parameters. */
 #define CONFIG_CHUNK_DANGER_COMMON_HEAD "\
 <div style='margin-top: 2rem; padding: 1rem; background: #fff3cd; border: 2px solid #ff9800; border-radius: 8px;'>\
 <h2 style='color: #ff6b00; margin-bottom: 0.5rem;'>&#x26A0; Danger Zone</h2>\
@@ -388,17 +379,10 @@ r.readAsText(f);\
 </body>\
 </html>"
 
-#if CONFIG_ETH_UPLINK
-/* ETH_UPLINK: uplink checkbox labeled "ETH" (maps to RC_BIND_STA / web_bind_sta) */
+/* The uplink checkbox (RC_BIND_STA / web_bind_sta) is labeled with the uplink name.
+ * Uses %s for: ap_checked, uplink_checked, uplink_name, vpn_checked */
 #define CONFIG_CHUNK_DANGER \
     CONFIG_CHUNK_DANGER_COMMON_HEAD \
-    "<label style='margin-right:0.8rem;color:#666;'><input type='checkbox' name='web_bind_sta' value='1' %s> ETH</label>" \
+    "<label style='margin-right:0.8rem;color:#666;'><input type='checkbox' name='web_bind_sta' value='1' %s> %s</label>" \
     CONFIG_CHUNK_DANGER_COMMON_TAIL
-#else
-/* STA variant */
-#define CONFIG_CHUNK_DANGER \
-    CONFIG_CHUNK_DANGER_COMMON_HEAD \
-    "<label style='margin-right:0.8rem;color:#666;'><input type='checkbox' name='web_bind_sta' value='1' %s> STA</label>" \
-    CONFIG_CHUNK_DANGER_COMMON_TAIL
-#endif
 

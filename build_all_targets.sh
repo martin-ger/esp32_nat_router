@@ -6,7 +6,7 @@
 set -e  # Exit on any error
 
 # Build targets in order
-BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3" "p4_nano_wifi6_db")
+BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3" "p4_nano_wifi6_db" "esp32_s3_eth")
 
 # Target descriptions
 declare -A TARGET_DESC=(
@@ -18,6 +18,7 @@ declare -A TARGET_DESC=(
     ["wt32_eth01"]="WT32-ETH01 (Ethernet)"
     ["esp32_poe_iso"]="Olimex ESP32-POE-ISO (Ethernet)"
     ["p4_nano_wifi6_db"]="Waveshare ESP32-P4-NANO-WIFI6-DB (Ethernet)"
+    ["esp32_s3_eth"]="Waveshare ESP32-S3-ETH (Ethernet)"
 )
 
 # IDF chip target for each build target
@@ -30,12 +31,13 @@ declare -A TARGET_CHIP=(
     ["wt32_eth01"]="esp32"
     ["esp32_poe_iso"]="esp32"
     ["p4_nano_wifi6_db"]="esp32p4"
+    ["esp32_s3_eth"]="esp32s3"
 )
 
 # Extra sdkconfig defaults (semicolon-separated).
 # ESP-IDF automatically applies sdkconfig.defaults.<IDF_TARGET> on top of every
 # file listed here, so the chip targets would work with plain sdkconfig.defaults.
-# The board variants (wt32_eth01, esp32_poe_iso, p4_nano_wifi6_db) are not chip names and need
+# The board variants (wt32_eth01, esp32_poe_iso, p4_nano_wifi6_db, esp32_s3_eth) are not chip names and need
 # their files listed explicitly; the chip entries are spelled out for clarity.
 declare -A TARGET_SDKCONFIG=(
     ["esp32"]="sdkconfig.defaults"
@@ -46,6 +48,7 @@ declare -A TARGET_SDKCONFIG=(
     ["wt32_eth01"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.wt32_eth01"
     ["esp32_poe_iso"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.esp32_poe_iso"
     ["p4_nano_wifi6_db"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.p4_nano_wifi6_db"
+    ["esp32_s3_eth"]="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.esp32_s3_eth"
 )
 
 # Per-target build directory and sdkconfig, so a stale config from the previous
@@ -59,6 +62,7 @@ declare -A TARGET_BUILD_DIR=(
     ["wt32_eth01"]="build_eth"
     ["esp32_poe_iso"]="build_poe_iso"
     ["p4_nano_wifi6_db"]="build_p4_nano"
+    ["esp32_s3_eth"]="build_s3_eth"
 )
 
 declare -A TARGET_SDKCONFIG_FILE=(
@@ -70,6 +74,7 @@ declare -A TARGET_SDKCONFIG_FILE=(
     ["wt32_eth01"]="sdkconfig.eth"
     ["esp32_poe_iso"]="sdkconfig.poe_iso"
     ["p4_nano_wifi6_db"]="sdkconfig.p4_nano"
+    ["esp32_s3_eth"]="sdkconfig.s3_eth"
 )
 
 # Warn when the app leaves almost no room in its OTA slot.
@@ -78,6 +83,7 @@ declare -A TARGET_SDKCONFIG_FILE=(
 OTA_SLOT_BYTES=$((1536 * 1024))
 declare -A TARGET_OTA_SLOT_BYTES=(
     ["p4_nano_wifi6_db"]=$((4096 * 1024))  # partitions_16mb.csv
+    ["esp32_s3_eth"]=$((4096 * 1024))
 )
 OTA_MAX_PERCENT=95
 
