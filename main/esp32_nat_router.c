@@ -1228,6 +1228,9 @@ static void network_init(void)
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    /* By default the WiFi client sleeps between beacons of its access point, which
+     * delays everything towards our own clients by up to 100 ms */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
 
     wifi_config_t ap_config = {
         .ap = {
