@@ -62,7 +62,7 @@ static inline const char *uplink_name(void)
 
 const char *net_role_name(net_role_t role);
 
-/* Describe a combination of roles, e.g. "Router (uplink: Ethernet)" */
+/* Describe a combination of roles, e.g. "Router (uplink: Ethernet, LAN: AP)" */
 const char *net_mode_name(net_role_t sta, net_role_t eth);
 
 /* Read the roles from NVS into sta_role/eth_role (once, at boot).
