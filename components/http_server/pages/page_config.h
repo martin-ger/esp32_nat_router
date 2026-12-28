@@ -95,7 +95,7 @@ small { display: block; color: #888; font-size: 0.85rem; margin-top: 0.5rem; lin
 <table>\
 <tr><td>Mode</td><td><select name='mode'>"
 #define CONFIG_CHUNK_MODE_TAIL "</select></td></tr>\
-<tr><td></td><td><span style='color:#888;font-size:0.85rem;'>A bridge has no NAT, VPN or DHCP server. Devices get their addresses from the network it connects to, and so does this one. The WiFi client settings are shown in modes that use it.</span></td></tr>\
+<tr><td></td><td><span style='color:#888;font-size:0.85rem;'>A bridge has no NAT, VPN or DHCP server. Devices get their addresses from the network it connects to, and so does this one.</span></td></tr>\
 <tr><td></td><td><input type='submit' value='Save &amp; Reboot' class='ok-button'/></td></tr>\
 </table>\
 </form>"
