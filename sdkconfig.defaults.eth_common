@@ -1,10 +1,13 @@
-# Settings shared by every LAN8720 Ethernet-uplink board.
+# Settings shared by the boards that use the internal Ethernet MAC.
 # Board files add PHY address, power GPIO and RMII clocking on top.
 
-# Ethernet uplink mode
-CONFIG_ETH_UPLINK=y
+# Ethernet interface; it is the uplink unless the roles are changed at runtime
+CONFIG_ETH_INTERFACE=y
 CONFIG_ETH_MDC_GPIO=23
 CONFIG_ETH_MDIO_GPIO=18
 
 # Ethernet driver
 CONFIG_ETH_USE_ESP32_EMAC=y
+
+# The bridge sends from several tasks
+CONFIG_ETH_TRANSMIT_MUTEX=y

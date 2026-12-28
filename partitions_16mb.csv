@@ -1,0 +1,9 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# 16 MB flash boards. Same layout as partitions_example.csv up to ota_0, but
+# with 4 MB app slots.
+nvs,      data, nvs,     0x9000,  24K,
+otadata,  data, ota,     0xf000,  8K,
+phy_init, data, phy,     0x11000, 4K,
+ota_0,    app,  ota_0,   0x20000, 4M,
+ota_1,    app,  ota_1,   ,        4M,
+storage,  data, fat,     ,        320K,

@@ -5,8 +5,8 @@
 
 set -e  # Exit on any error
 
-# Build targets in order
-BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3")
+# Build targets in order. CMakePresets.json has the same targets for VS Code.
+BUILD_ORDER=("esp32" "wt32_eth01" "esp32_poe_iso" "esp32s3" "esp32c5" "esp32c6" "esp32c3" "p4_nano_wifi6_db" "esp32_s3_eth" "wt32_eth01_evo")
 
 # Target descriptions
 declare -A TARGET_DESC=(
@@ -17,6 +17,9 @@ declare -A TARGET_DESC=(
     ["esp32c5"]="ESP32-C5"
     ["wt32_eth01"]="WT32-ETH01 (Ethernet)"
     ["esp32_poe_iso"]="Olimex ESP32-POE-ISO (Ethernet)"
+    ["p4_nano_wifi6_db"]="Waveshare ESP32-P4-NANO-WIFI6-DB (Ethernet)"
+    ["esp32_s3_eth"]="Waveshare ESP32-S3-ETH (Ethernet)"
+    ["wt32_eth01_evo"]="WT32-ETH01 EVO (Ethernet)"
 )
 
 # IDF chip target for each build target
@@ -28,13 +31,17 @@ declare -A TARGET_CHIP=(
     ["esp32c5"]="esp32c5"
     ["wt32_eth01"]="esp32"
     ["esp32_poe_iso"]="esp32"
+    ["p4_nano_wifi6_db"]="esp32p4"
+    ["esp32_s3_eth"]="esp32s3"
+    ["wt32_eth01_evo"]="esp32c3"
 )
 
 # Extra sdkconfig defaults (semicolon-separated).
 # ESP-IDF automatically applies sdkconfig.defaults.<IDF_TARGET> on top of every
 # file listed here, so the chip targets would work with plain sdkconfig.defaults.
-# The board variants (wt32_eth01, esp32_poe_iso) are not chip names and need
-# their files listed explicitly; the chip entries are spelled out for clarity.
+# The board variants (wt32_eth01, esp32_poe_iso, p4_nano_wifi6_db, esp32_s3_eth,
+# wt32_eth01_evo) are not chip names and need their files listed explicitly;
+# the chip entries are spelled out for clarity.
 declare -A TARGET_SDKCONFIG=(
     ["esp32"]="sdkconfig.defaults"
     ["esp32s3"]="sdkconfig.defaults;sdkconfig.defaults.esp32s3"
@@ -43,6 +50,9 @@ declare -A TARGET_SDKCONFIG=(
     ["esp32c5"]="sdkconfig.defaults;sdkconfig.defaults.esp32c5"
     ["wt32_eth01"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.wt32_eth01"
     ["esp32_poe_iso"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.esp32_poe_iso"
+    ["p4_nano_wifi6_db"]="sdkconfig.defaults;sdkconfig.defaults.eth_common;sdkconfig.defaults.p4_nano_wifi6_db"
+    ["esp32_s3_eth"]="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.esp32_s3_eth"
+    ["wt32_eth01_evo"]="sdkconfig.defaults;sdkconfig.defaults.esp32c3;sdkconfig.defaults.wt32_eth01_evo"
 )
 
 # Per-target build directory and sdkconfig, so a stale config from the previous
@@ -55,6 +65,9 @@ declare -A TARGET_BUILD_DIR=(
     ["esp32c5"]="build_esp32c5"
     ["wt32_eth01"]="build_eth"
     ["esp32_poe_iso"]="build_poe_iso"
+    ["p4_nano_wifi6_db"]="build_p4_nano"
+    ["esp32_s3_eth"]="build_s3_eth"
+    ["wt32_eth01_evo"]="build_eth_evo"
 )
 
 declare -A TARGET_SDKCONFIG_FILE=(
@@ -65,12 +78,19 @@ declare -A TARGET_SDKCONFIG_FILE=(
     ["esp32c5"]="sdkconfig.esp32c5"
     ["wt32_eth01"]="sdkconfig.eth"
     ["esp32_poe_iso"]="sdkconfig.poe_iso"
+    ["p4_nano_wifi6_db"]="sdkconfig.p4_nano"
+    ["esp32_s3_eth"]="sdkconfig.s3_eth"
+    ["wt32_eth01_evo"]="sdkconfig.eth_evo"
 )
 
 # Warn when the app leaves almost no room in its OTA slot.
 # ota_0 is 1536 KiB (partitions_example.csv). idf.py itself fails the build
 # once the image no longer fits; this only makes the headroom visible.
 OTA_SLOT_BYTES=$((1536 * 1024))
+declare -A TARGET_OTA_SLOT_BYTES=(
+    ["p4_nano_wifi6_db"]=$((4096 * 1024))  # partitions_16mb.csv
+    ["esp32_s3_eth"]=$((4096 * 1024))
+)
 OTA_MAX_PERCENT=95
 
 # Colors for output
@@ -158,10 +178,11 @@ check_ota_headroom() {
 
     local size
     size=$(stat -c%s "$app" 2>/dev/null || stat -f%z "$app" 2>/dev/null) || return 0
-    local percent=$((size * 100 / OTA_SLOT_BYTES))
-    local free=$((OTA_SLOT_BYTES - size))
+    local slot="${TARGET_OTA_SLOT_BYTES[$target]:-$OTA_SLOT_BYTES}"
+    local percent=$((size * 100 / slot))
+    local free=$((slot - size))
 
-    print_status "  ota_0 usage: $size / $OTA_SLOT_BYTES bytes (${percent}%, ${free} free)"
+    print_status "  ota_0 usage: $size / $slot bytes (${percent}%, ${free} free)"
 
     if [ "$percent" -ge "$OTA_MAX_PERCENT" ]; then
         print_warning "$target fills ${percent}% of ota_0 (warning threshold ${OTA_MAX_PERCENT}%)"

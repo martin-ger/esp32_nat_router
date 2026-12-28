@@ -14,6 +14,7 @@
 #include "lwip/ip_addr.h"
 #include "vpn_config.h"
 #include "router_config.h"
+#include "net_roles.h"
 #include "portmap.h"
 
 static const char *TAG = "vpn_mgr";
@@ -39,6 +40,10 @@ IRAM_ATTR bool vpn_in_subnet(uint32_t ip) {
 
 esp_err_t vpn_connect(void)
 {
+    if (net_is_bridge()) {
+        ESP_LOGW(TAG, "VPN is not available in bridge mode");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     if (!vpn_enabled) {
         ESP_LOGI(TAG, "VPN not enabled");
         return ESP_ERR_INVALID_STATE;
@@ -59,9 +64,7 @@ esp_err_t vpn_connect(void)
     wg_config.endpoint = vpn_endpoint;
     wg_config.port = vpn_port;
     wg_config.persistent_keepalive = vpn_keepalive;
-#if CONFIG_ETH_UPLINK
-    wg_config.netif_key = "ETH_DEF";
-#endif
+    wg_config.netif_key = uplink_is_eth() ? "ETH_DEF" : "WIFI_STA_DEF";
 
     esp_err_t err;
     if (!wg_initialized) {

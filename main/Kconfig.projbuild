@@ -16,41 +16,124 @@ menu "Example Configuration"
 
 endmenu
 
-menu "NAT Router Uplink"
+menu "Ethernet interface"
 
-    choice UPLINK_TYPE
-        prompt "Uplink interface"
-        default WIFI_STA_UPLINK
-        config WIFI_STA_UPLINK
-            bool "WiFi STA"
-        config ETH_UPLINK
-            bool "Ethernet (LAN8720)"
+    config ETH_INTERFACE
+        bool "Board has an Ethernet interface"
+        default n
+        help
+            Compiles in the Ethernet driver. Whether Ethernet or the WiFi client
+            is the uplink is a runtime setting ('set_role' console command).
+
+    choice DEFAULT_WAN
+        prompt "Uplink of an unconfigured board"
+        default DEFAULT_WAN_ETH
+        depends on ETH_INTERFACE
+        config DEFAULT_WAN_ETH
+            bool "Ethernet"
+        config DEFAULT_WAN_STA
+            bool "WiFi client"
     endchoice
+
+    choice ETH_PHY_TYPE
+        prompt "Ethernet hardware"
+        default ETH_PHY_TYPE_LAN87XX
+        depends on ETH_INTERFACE
+        config ETH_PHY_TYPE_LAN87XX
+            bool "LAN87xx PHY (LAN8720)"
+            depends on SOC_EMAC_SUPPORTED
+        config ETH_PHY_TYPE_IP101
+            bool "IP101 PHY"
+            depends on SOC_EMAC_SUPPORTED
+        config ETH_PHY_TYPE_W5500
+            bool "W5500 on SPI"
+            select ETH_USE_SPI_ETHERNET
+            select ETH_SPI_ETHERNET_W5500
+        config ETH_PHY_TYPE_DM9051
+            bool "DM9051 on SPI"
+            select ETH_USE_SPI_ETHERNET
+            select ETH_SPI_ETHERNET_DM9051
+    endchoice
+
+    config ETH_USES_SPI
+        bool
+        default y
+        depends on ETH_PHY_TYPE_W5500 || ETH_PHY_TYPE_DM9051
+
+    config ETH_USES_EMAC
+        bool
+        default y
+        depends on ETH_INTERFACE && !ETH_USES_SPI
+
+    config ETH_SPI_MISO_GPIO
+        int "Ethernet SPI MISO GPIO"
+        default 12
+        depends on ETH_USES_SPI
+
+    config ETH_SPI_MOSI_GPIO
+        int "Ethernet SPI MOSI GPIO"
+        default 11
+        depends on ETH_USES_SPI
+
+    config ETH_SPI_SCLK_GPIO
+        int "Ethernet SPI SCLK GPIO"
+        default 13
+        depends on ETH_USES_SPI
+
+    config ETH_SPI_CS_GPIO
+        int "Ethernet SPI CS GPIO"
+        default 14
+        depends on ETH_USES_SPI
+
+    config ETH_SPI_INT_GPIO
+        int "Ethernet SPI interrupt GPIO (-1 = poll)"
+        default -1
+        depends on ETH_USES_SPI
+
+    config ETH_SPI_POLL_MS
+        int "Ethernet SPI polling period (ms), used without interrupt GPIO"
+        default 2
+        range 1 100
+        depends on ETH_USES_SPI
+
+    config ETH_SPI_CLOCK_MHZ
+        int "Ethernet SPI clock (MHz)"
+        default 40
+        range 1 80
+        depends on ETH_USES_SPI
 
     config ETH_MDC_GPIO
         int "ETH MDC GPIO"
         default 23
-        depends on ETH_UPLINK
+        depends on ETH_USES_EMAC
 
     config ETH_MDIO_GPIO
         int "ETH MDIO GPIO"
         default 18
-        depends on ETH_UPLINK
+        depends on ETH_USES_EMAC
 
     config ETH_PHY_ADDR
         int "ETH PHY address"
         default 1
-        depends on ETH_UPLINK
+        depends on ETH_USES_EMAC
 
     config ETH_PHY_POWER_GPIO
         int "ETH PHY power GPIO (-1 for none)"
         default 16
-        depends on ETH_UPLINK
+        depends on ETH_USES_EMAC
+
+    config ETH_PHY_RESET_GPIO
+        int "PHY / SPI chip hardware reset GPIO (-1 for none)"
+        default -1
+        depends on ETH_INTERFACE
+        help
+            GPIO wired to the active-low reset input of the PHY or SPI chip. Boards that
+            only switch the PHY supply or oscillator use the power GPIO instead.
 
     config ETH_RMII_CLK_OUTPUT_GPIO
         int "RMII clock output GPIO (-1 = input from PHY)"
         default -1
-        depends on ETH_UPLINK
+        depends on ETH_USES_EMAC
         help
             Set to the GPIO number on which the ESP32 should generate the 50 MHz
             RMII reference clock (e.g. GPIO 17 for the Olimex ESP32-POE-ISO).

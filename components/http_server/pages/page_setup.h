@@ -1,7 +1,6 @@
 /* Getting Started page templates */
 #include "router_config.h"
 
-#if !CONFIG_ETH_UPLINK
 /* Getting Started Page */
 #define SETUP_CHUNK_HEAD "<html>\
 <head>\
@@ -36,14 +35,7 @@ input[type='checkbox']:focus { outline: none; border-color: #00d9ff; box-shadow:
 <a href='/' style='display: inline-block; margin-right: 1rem;'><img src='/favicon.png' alt='Home' style='width: 64px; height: 64px; border: none;'></a>\
 <h1 style='margin: 0;'>Getting Started</h1>\
 </div>\
-<script>\
-var qs = window.location.search.substr(1);\
-if (qs.indexOf('ap_ssid=') !== -1 || (qs.indexOf('ssid=') !== -1 && qs.indexOf('password=') !== -1)) {\
-document.getElementById('container').style.display = 'none';\
-document.body.innerHTML ='<div id=\"container\"><h1>Getting Started</h1><p style=\"text-align:center; margin: 2rem 0; color: #00d9ff;\">Settings saved! Rebooting...</p></div>';\
-setTimeout(\"location.href = '/'\", 10000);\
-}\
-</script>"
+"
 
 /* Setup form - uses: safe_ap_ssid, safe_ssid, sta_open checked */
 #define SETUP_CHUNK_FORM "\
@@ -68,4 +60,3 @@ setTimeout(\"location.href = '/'\", 10000);\
 </div>\
 </body>\
 </html>"
-#endif /* !CONFIG_ETH_UPLINK */

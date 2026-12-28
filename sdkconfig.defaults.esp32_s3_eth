@@ -1,0 +1,19 @@
+# Waveshare ESP32-S3-ETH: W5500 Ethernet on SPI, 16 MB flash
+# Use with: idf.py -B build_s3_eth -D SDKCONFIG="sdkconfig.s3_eth" -D IDF_TARGET=esp32s3 -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.esp32_s3_eth" build
+
+# 16 MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb.csv"
+
+# W5500 wiring
+CONFIG_ETH_INTERFACE=y
+CONFIG_ETH_PHY_TYPE_W5500=y
+CONFIG_ETH_SPI_MISO_GPIO=12
+CONFIG_ETH_SPI_MOSI_GPIO=11
+CONFIG_ETH_SPI_SCLK_GPIO=13
+CONFIG_ETH_SPI_CS_GPIO=14
+CONFIG_ETH_SPI_INT_GPIO=10
+CONFIG_ETH_PHY_RESET_GPIO=9
+
+# The bridge sends from several tasks
+CONFIG_ETH_TRANSMIT_MUTEX=y

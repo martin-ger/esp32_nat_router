@@ -1,6 +1,17 @@
 dependencies:
   esp_wireguard:
     git: https://github.com/martin-ger/esp_wireguard_idf_5.5.x.git
+  # ESP32-P4 has no radio: WiFi runs on a co-processor via ESP-Hosted, whose
+  # firmware should be the same release (a 3.x host also works with 2.x firmware,
+  # but that loses frames of the access point: very slow downloads).
+  espressif/esp_hosted:
+    version: '3.1.0'
+    rules:
+      - if: "target in [esp32p4]"
+  espressif/esp_wifi_remote:
+    version: '~1.6.5'
+    rules:
+      - if: "target in [esp32p4]"
   espressif/led_strip: '*'
   espressif/mdns:
     version: '*'

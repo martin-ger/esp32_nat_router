@@ -43,6 +43,7 @@
 #include "pcap_capture.h"
 #include "acl.h"
 #include "remote_console.h"
+#include "net_bridge.h"
 #include "cJSON.h"
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
@@ -123,15 +124,25 @@ static const char *get_client_ip(httpd_req_t *req, char *buf, size_t buf_len)
  * Loaded from NVS in start_webserver(). Default: all interfaces allowed. */
 static uint8_t s_web_bind = RC_BIND_AP | RC_BIND_STA | RC_BIND_VPN;
 
+/* IPv4 address of a socket. esp_http_server uses IPv6 sockets, so IPv4
+ * connections appear as ::ffff:x.x.x.x: the last 4 bytes are the address. */
+static uint32_t sockaddr_ipv4(const struct sockaddr_in6 *addr)
+{
+    uint32_t ip;
+    if (addr->sin6_family != AF_INET6) return ((const struct sockaddr_in *)addr)->sin_addr.s_addr;
+    memcpy(&ip, addr->sin6_addr.s6_addr + 12, 4);
+    return ip;
+}
+
 /* Check whether an incoming HTTP connection is allowed based on which
  * network interface it arrived on.  Called by esp_http_server before any
  * data is exchanged; returning ESP_FAIL closes the socket immediately.
  *
  * getsockname() on the accepted socket returns the local IP that was used
  * by the client — i.e. the address of the interface the packet arrived on.
- * esp_http_server uses IPv6 sockets, so IPv4 connections appear as
- * ::ffff:x.x.x.x (IPv4-mapped).  The same extraction used in get_client_ip()
- * is applied here for the local side.
+ * A bridge has the same address on all sides, there the client is looked up in
+ * the bridge's host table: RC_BIND_AP covers the clients of the access point,
+ * RC_BIND_STA everything else.
  */
 static esp_err_t http_open_fn(httpd_handle_t hd, int sockfd)
 {
@@ -151,17 +162,19 @@ static esp_err_t http_open_fn(httpd_handle_t hd, int sockfd)
     uint32_t local_ip = 0;  /* network byte order */
 
     if (getsockname(sockfd, (struct sockaddr *)&local_addr6, &addr_len) == 0) {
-        if (local_addr6.sin6_family == AF_INET6) {
-            /* IPv4-mapped IPv6: last 4 bytes of s6_addr are the IPv4 address */
-            memcpy(&local_ip, local_addr6.sin6_addr.s6_addr + 12, 4);
-        } else {
-            local_ip = ((struct sockaddr_in *)&local_addr6)->sin_addr.s_addr;
-        }
+        local_ip = sockaddr_ipv4(&local_addr6);
     }
 
     /* Identify which interface the connection arrived on */
     bool on_ap  = (local_ip != 0 && local_ip == my_ap_ip);
     bool on_sta = (local_ip != 0 && local_ip == my_ip);
+    if (net_is_bridge() && on_sta) {
+        struct sockaddr_in6 peer;
+        socklen_t peer_len = sizeof(peer);
+        on_ap = getpeername(sockfd, (struct sockaddr *)&peer, &peer_len) == 0 &&
+                net_bridge_is_ap_host(sockaddr_ipv4(&peer));
+        on_sta = !on_ap;
+    }
     bool on_vpn = false;
     if (local_ip != 0 && vpn_connected && vpn_address && vpn_address[0]) {
         ip4_addr_t vpn_addr;
@@ -218,6 +231,48 @@ esp_timer_create_args_t restart_timer_args = {
         /* argument specified here will be passed to timer callback function */
         .arg = (void*) 0,
         .name = "restart_timer"
+};
+
+/* Random, tells the browser whether the device has restarted */
+static char boot_id[9];
+
+static esp_err_t send_reboot_script(httpd_req_t *req)
+{
+    char hint[160] = "";
+#if !CONFIG_IDF_TARGET_ESP32C5  /* No mDNS */
+    if (hostname != NULL && hostname[0] != '\0') {
+        snprintf(hint, sizeof(hint), " Try <a style='color:#00d9ff;' href='http://%s.local/'>%s.local</a>.", hostname, hostname);
+    }
+#endif
+    char script[sizeof(REBOOT_SCRIPT) + sizeof(hint) + sizeof(boot_id)];
+    snprintf(script, sizeof(script), REBOOT_SCRIPT, hint, boot_id);
+    return httpd_resp_send_chunk(req, script, HTTPD_RESP_USE_STRLEN);
+}
+
+/* Restart and show a page that waits until the device is back */
+static esp_err_t reboot_with_page(httpd_req_t *req, bool saved)
+{
+    esp_timer_start_once(restart_timer, 1000000);
+
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    SEND_CHUNK(req, REBOOT_PAGE_HEAD, HTTPD_RESP_USE_STRLEN);
+    if (send_reboot_script(req) != ESP_OK) return ESP_FAIL;
+    SEND_CHUNK(req, saved ? REBOOT_PAGE_TAIL : REBOOT_PAGE_TAIL_PLAIN, HTTPD_RESP_USE_STRLEN);
+    SEND_CHUNK(req, NULL, 0);
+    return ESP_OK;
+}
+
+static esp_err_t boot_id_get_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, boot_id, HTTPD_RESP_USE_STRLEN);
+}
+
+static httpd_uri_t boot_idp = {
+    .uri       = "/api/boot",
+    .method    = HTTP_GET,
+    .handler   = boot_id_get_handler,
 };
 
 /* Session management helper functions */
@@ -1372,57 +1427,46 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         free(safe_ap_ssid);
         SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
 
-        esp_ip4_addr_t ap_addr;
-        ap_addr.addr = my_ap_ip;
-        snprintf(row, sizeof(row), "<tr><td>AP IP:</td><td>" IPSTR "</td></tr>", IP2STR(&ap_addr));
-        SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
+        if (!net_is_bridge()) {
+            esp_ip4_addr_t ap_addr;
+            ap_addr.addr = my_ap_ip;
+            snprintf(row, sizeof(row), "<tr><td>AP IP:</td><td>" IPSTR "</td></tr>", IP2STR(&ap_addr));
+            SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
+        }
 
         resync_connect_count();
         snprintf(row, sizeof(row), "<tr><td>AP Clients:</td><td>%d</td></tr>", connect_count);
         SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
     }
 
+    /* Stream Mode row */
+    snprintf(row, sizeof(row), "<tr><td>Mode:</td><td>%s%s</td></tr>", net_mode_name(sta_role, eth_role),
+             net_recovery ? "<br><span style='color:#ffc107;'>Temporary: the bridge has no connection</span>" : "");
+    SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
+
     /* Stream Uplink row */
-#if CONFIG_ETH_UPLINK
-    if (ap_connect) {
-        SEND_CHUNK(req, "<tr><td>Uplink:</td><td><strong>Ethernet Connected</strong></td></tr>", HTTPD_RESP_USE_STRLEN);
+    const char *eth_label = sta_role == NET_ROLE_OFF ? "Ethernet " : "";
+    wifi_ap_record_t ap_info;
+    if (ap_connect && sta_role != NET_ROLE_OFF && esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+        snprintf(row, sizeof(row), "<tr><td>Uplink:</td><td><strong>Connected (%d dBm)</strong></td></tr>", ap_info.rssi);
     } else {
-        SEND_CHUNK(req, "<tr><td>Uplink:</td><td><strong>Ethernet Disconnected</strong></td></tr>", HTTPD_RESP_USE_STRLEN);
+        snprintf(row, sizeof(row), "<tr><td>Uplink:</td><td><strong>%s%s</strong></td></tr>",
+                 eth_label, ap_connect ? "Connected" : "Disconnected");
     }
-#else
-    if (ap_connect) {
-        wifi_ap_record_t ap_info;
-        if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
-            snprintf(row, sizeof(row), "<tr><td>Uplink:</td><td><strong>Connected (%d dBm)</strong></td></tr>", ap_info.rssi);
-            SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
-        } else {
-            SEND_CHUNK(req, "<tr><td>Uplink:</td><td><strong>Connected</strong></td></tr>", HTTPD_RESP_USE_STRLEN);
-        }
-    } else {
-        SEND_CHUNK(req, "<tr><td>Uplink:</td><td><strong>Disconnected</strong></td></tr>", HTTPD_RESP_USE_STRLEN);
-    }
-#endif
+    SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
 
     /* Stream uplink IP row */
     if (ap_connect) {
         esp_ip4_addr_t addr;
         addr.addr = my_ip;
-#if CONFIG_ETH_UPLINK
-        snprintf(row, sizeof(row), "<tr><td>ETH IP:</td><td>" IPSTR "</td></tr>", IP2STR(&addr));
-#else
-        snprintf(row, sizeof(row), "<tr><td>STA IP:</td><td>" IPSTR "</td></tr>", IP2STR(&addr));
-#endif
+        snprintf(row, sizeof(row), "<tr><td>%s IP:</td><td>" IPSTR "</td></tr>", uplink_name(), IP2STR(&addr));
     } else {
-#if CONFIG_ETH_UPLINK
-        snprintf(row, sizeof(row), "<tr><td>ETH IP:</td><td>N/A</td></tr>");
-#else
-        snprintf(row, sizeof(row), "<tr><td>STA IP:</td><td>N/A</td></tr>");
-#endif
+        snprintf(row, sizeof(row), "<tr><td>%s IP:</td><td>N/A</td></tr>", uplink_name());
     }
     SEND_CHUNK(req, row, HTTPD_RESP_USE_STRLEN);
 
     /* Stream VPN status row */
-    if (vpn_enabled) {
+    if (vpn_enabled && !net_is_bridge()) {
         if (vpn_is_connected()) {
             snprintf(row, sizeof(row), "<tr><td>VPN:</td><td><span style='color: #4caf50;'>Connected</span></td></tr>");
         } else if (vpn_connected) {
@@ -1468,6 +1512,10 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     SEND_CHUNK(req, INDEX_CHUNK_STATUS_CLOSE, HTTPD_RESP_USE_STRLEN);
 
     /* Navigation buttons */
+    SEND_CHUNK(req, INDEX_CHUNK_BUTTONS_OPEN, HTTPD_RESP_USE_STRLEN);
+    if (sta_role != NET_ROLE_OFF) {
+        SEND_CHUNK(req, INDEX_CHUNK_BUTTONS_WIFI, HTTPD_RESP_USE_STRLEN);
+    }
     SEND_CHUNK(req, INDEX_CHUNK_BUTTONS, HTTPD_RESP_USE_STRLEN);
 
     /* --- Auth UI Section (streamed directly) --- */
@@ -1577,11 +1625,7 @@ void web_ui_set_bind(uint8_t bind)
     set_config_param_int("web_bind", (int32_t)s_web_bind);
     char buf[20] = "";
     if (s_web_bind & RC_BIND_AP)  strcat(buf, "AP ");
-#if CONFIG_ETH_UPLINK
-    if (s_web_bind & RC_BIND_STA) strcat(buf, "ETH ");
-#else
-    if (s_web_bind & RC_BIND_STA) strcat(buf, "STA ");
-#endif
+    if (s_web_bind & RC_BIND_STA) { strcat(buf, uplink_name()); strcat(buf, " "); }
     if (s_web_bind & RC_BIND_VPN) strcat(buf, "VPN ");
     ESP_LOGI(TAG, "Web UI bind set to: %s", buf);
 }
@@ -1620,6 +1664,8 @@ static esp_err_t config_get_handler(httpd_req_t *req)
 
     char*  buf;
     size_t buf_len;
+    bool reboot = false;        // Restart once the request has been handled
+    bool reboot_only = false;   // Nothing was changed
 
     /* Read URL query string length and allocate memory for length + 1 */
     buf_len = httpd_req_get_url_query_len(req) + 1;
@@ -1634,7 +1680,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
             ESP_LOGI(TAG, "Found URL query => %s", buf);
             char reset_param[16];
             if (httpd_query_key_value(buf, "reset", reset_param, sizeof(reset_param)) == ESP_OK) {
-                esp_timer_start_once(restart_timer, 500000);
+                reboot = reboot_only = true;
             }
 
             /* Handle Web UI bind interface settings */
@@ -1660,7 +1706,9 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                 if (set_config_param_str("web_disabled", "1") == ESP_OK) {
                     ESP_LOGI(TAG, "Web interface disabled. Use 'enable' command via serial to re-enable.");
                 }
-                esp_timer_start_once(restart_timer, 500000);
+                free(buf);
+                esp_timer_start_once(restart_timer, 1000000);
+                return httpd_resp_send(req, WEB_DISABLED_PAGE, HTTPD_RESP_USE_STRLEN);
             }
 
             char param2[64];
@@ -1790,11 +1838,11 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                         }
                     }
 
-#if CONFIG_ETH_UPLINK
-                    // Handle AP channel setting (ETH_UPLINK only)
+#if CONFIG_ETH_INTERFACE
+                    // Handle AP channel setting
                     if (httpd_query_key_value(buf, "ap_channel", param5, sizeof(param5)) == ESP_OK) {
                         int channel_val = atoi(param5);
-                        if (channel_val >= 0 && channel_val <= 13) {
+                        if (ap_channel_is_valid(channel_val)) {
                             set_config_param_int("ap_channel", channel_val);
                             ap_channel = (uint8_t)channel_val;
                             ESP_LOGI(TAG, "AP channel set to: %d", channel_val);
@@ -1802,11 +1850,20 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                     }
 #endif
 
-                    esp_timer_start_once(restart_timer, 500000);
+                    reboot = true;
                 }
             }
 
-#if !CONFIG_ETH_UPLINK
+            /* Handle operating mode: two digits, roles of the WiFi client and Ethernet */
+            if (httpd_query_key_value(buf, "mode", param1, sizeof(param1)) == ESP_OK && strlen(param1) == 2) {
+                net_role_t sta = (net_role_t)(param1[0] - '0');
+                net_role_t eth = (net_role_t)(param1[1] - '0');
+                if (net_roles_save(sta, eth) == ESP_OK) {
+                    ESP_LOGI(TAG, "Mode set to '%s' via web", net_mode_name(sta, eth));
+                    reboot = true;
+                }
+            }
+
             /* Handle STA settings with optional MAC */
             if (httpd_query_key_value(buf, "ssid", param1, sizeof(param1)) == ESP_OK) {
                 ESP_LOGI(TAG, "Found URL query parameter => ssid=%s", param1);
@@ -1925,12 +1982,11 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                                 }
                             }
 
-                            esp_timer_start_once(restart_timer, 500000);
+                            reboot = true;
                         }
                     }
                 }
             }
-#endif
 
             /* Handle static IP settings */
             if (httpd_query_key_value(buf, "staticip", param1, sizeof(param1)) == ESP_OK) {
@@ -1949,7 +2005,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                         argv[2] = param2;
                         argv[3] = param3;
                         set_sta_static(argc, argv);
-                        esp_timer_start_once(restart_timer, 500000);
+                        reboot = true;
                     }
                 }
             }
@@ -2065,9 +2121,11 @@ static esp_err_t config_get_handler(httpd_req_t *req)
             }
         }
         free(buf);
+        if (reboot) {
+            return reboot_with_page(req, !reboot_only);
+        }
     }
 
-#if !CONFIG_ETH_UPLINK
     /* Check for SSID pre-fill from scan page */
     char prefill_ssid[64] = "";
     buf_len = httpd_req_get_url_query_len(req) + 1;
@@ -2089,7 +2147,6 @@ static esp_err_t config_get_handler(httpd_req_t *req)
     html_escape_to(safe_ssid, sizeof(safe_ssid), prefill_ssid[0] ? prefill_ssid : ssid);
     html_escape_to(safe_ent_username, sizeof(safe_ent_username), ent_username);
     html_escape_to(safe_ent_identity, sizeof(safe_ent_identity), ent_identity);
-#endif
     char safe_ap_ssid[200];
     html_escape_to(safe_ap_ssid, sizeof(safe_ap_ssid), ap_ssid);
 
@@ -2102,6 +2159,8 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         if (ap_ip_param != NULL) {
             strlcpy(ap_ip_str, ap_ip_param, sizeof(ap_ip_str));
             free(ap_ip_param);
+        } else if (my_ap_ip == 0) {     // Bridge
+            strlcpy(ap_ip_str, DEFAULT_AP_IP, sizeof(ap_ip_str));
         } else {
             snprintf(ap_ip_str, sizeof(ap_ip_str), IPSTR, IP2STR((esp_ip4_addr_t *)&my_ap_ip));
         }
@@ -2114,13 +2173,11 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         sprintf(ap_mac_str, "%02X:%02X:%02X:%02X:%02X:%02X",
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     }
-#if !CONFIG_ETH_UPLINK
     char sta_mac_str[18] = "";
     if (esp_wifi_get_mac(ESP_IF_WIFI_STA, mac) == ESP_OK) {
         sprintf(sta_mac_str, "%02X:%02X:%02X:%02X:%02X:%02X",
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     }
-#endif
 
     // Remote Console state
     remote_console_config_t rc_config;
@@ -2199,15 +2256,48 @@ static esp_err_t config_get_handler(httpd_req_t *req)
     }
 
     /* Chunk 3: JavaScript */
-    SEND_CHUNK(req, CONFIG_CHUNK_SCRIPT, HTTPD_RESP_USE_STRLEN);
+    SEND_CHUNK(req, CONFIG_CHUNK_HEAD_END, HTTPD_RESP_USE_STRLEN);
+    if (send_reboot_script(req) != ESP_OK) return ESP_FAIL;
 
-    /* Chunk 4: AP Settings */
+    /* Chunk 4: Operating mode */
+    net_role_t saved_sta, saved_eth;
+    net_roles_get_saved(&saved_sta, &saved_eth);
+    /* Also in recovery, where the active roles differ from the stored ones */
+    bool sta_used = sta_role != NET_ROLE_OFF || saved_sta != NET_ROLE_OFF;
+    SEND_CHUNK(req, CONFIG_CHUNK_MODE_HEAD, HTTPD_RESP_USE_STRLEN);
+    {
+        static const uint8_t modes[][2] = {
+            { NET_ROLE_WAN, NET_ROLE_OFF },
+#if CONFIG_ETH_INTERFACE
+            { NET_ROLE_WAN, NET_ROLE_LAN },
+            { NET_ROLE_OFF, NET_ROLE_WAN },
+            { NET_ROLE_OFF, NET_ROLE_LAN },
+            { NET_ROLE_LAN, NET_ROLE_LAN },
+#endif
+            { NET_ROLE_LAN, NET_ROLE_OFF },
+        };
+        for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+            snprintf(section, sizeof(section), "<option value='%d%d' %s>%s</option>", modes[i][0], modes[i][1],
+                     modes[i][0] == saved_sta && modes[i][1] == saved_eth ? "selected" : "",
+                     net_mode_name(modes[i][0], modes[i][1]));
+            SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
+        }
+    }
+    SEND_CHUNK(req, CONFIG_CHUNK_MODE_TAIL, HTTPD_RESP_USE_STRLEN);
+
+    /* Chunk 5a: AP Settings */
+    if (net_is_bridge()) {
+        SEND_CHUNK(req, CONFIG_CHUNK_HIDE_ROUTER_ROWS, HTTPD_RESP_USE_STRLEN);
+    }
+    if (sta_used) {
+        SEND_CHUNK(req, CONFIG_CHUNK_HIDE_CHANNEL_ROW, HTTPD_RESP_USE_STRLEN);
+    }
     const char* auth_sel0 = (ap_authmode == 0) ? "selected" : "";
     const char* auth_sel1 = (ap_authmode == 1) ? "selected" : "";
     const char* auth_sel2 = (ap_authmode == 2) ? "selected" : "";
     snprintf(section, sizeof(section), CONFIG_CHUNK_AP,
         safe_ap_ssid, ap_ip_str, hostname ? hostname : "", ap_dns ? ap_dns : "", ap_mac_str,
-#if CONFIG_ETH_UPLINK
+#if CONFIG_ETH_INTERFACE
         (int)ap_channel,
 #endif
         auth_sel0, auth_sel1, auth_sel2,
@@ -2215,29 +2305,24 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         ap_en_checked, ap_open_checked, ap_hidden_checked);
     SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
 
-#if CONFIG_ETH_UPLINK
-    /* Chunk 5: ETH info */
-    SEND_CHUNK(req,
-        "<h2>Uplink Settings</h2><table><tr><td>Mode:</td><td>Ethernet (LAN8720)</td></tr></table>",
-        HTTPD_RESP_USE_STRLEN);
-#else
-    /* Chunk 5: STA Settings */
-    snprintf(section, sizeof(section), CONFIG_CHUNK_STA,
-        safe_ssid, (strlen(passwd) == 0) ? "checked" : "",
+    /* Chunk 5b: STA Settings */
+    if (sta_used) {
+        snprintf(section, sizeof(section), CONFIG_CHUNK_STA,
+            safe_ssid, (strlen(passwd) == 0) ? "checked" : "",
 #if WIFI_HAS_5GHZ
-        sta_band == STA_BAND_AUTO ? "selected" : "",
-        sta_band == STA_BAND_2G ? "selected" : "",
-        sta_band == STA_BAND_5G ? "selected" : "",
+            sta_band == STA_BAND_AUTO ? "selected" : "",
+            sta_band == STA_BAND_2G ? "selected" : "",
+            sta_band == STA_BAND_5G ? "selected" : "",
 #endif
-        safe_ent_username, safe_ent_identity,
-        eap_method == 0 ? "selected" : "", eap_method == 1 ? "selected" : "",
-        eap_method == 2 ? "selected" : "", eap_method == 3 ? "selected" : "",
-        ttls_phase2 == 0 ? "selected" : "", ttls_phase2 == 1 ? "selected" : "",
-        ttls_phase2 == 2 ? "selected" : "", ttls_phase2 == 3 ? "selected" : "",
-        use_cert_bundle ? "checked" : "", disable_time_check ? "checked" : "",
-        sta_mac_str);
-    SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
-#endif
+            safe_ent_username, safe_ent_identity,
+            eap_method == 0 ? "selected" : "", eap_method == 1 ? "selected" : "",
+            eap_method == 2 ? "selected" : "", eap_method == 3 ? "selected" : "",
+            ttls_phase2 == 0 ? "selected" : "", ttls_phase2 == 1 ? "selected" : "",
+            ttls_phase2 == 2 ? "selected" : "", ttls_phase2 == 3 ? "selected" : "",
+            use_cert_bundle ? "checked" : "", disable_time_check ? "checked" : "",
+            sta_mac_str);
+        SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
+    }
 
     /* Chunk 6: Static IP Settings */
     snprintf(section, sizeof(section), CONFIG_CHUNK_STATIC,
@@ -2251,7 +2336,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         rc_enabled_checked, rc_disabled_checked,
         rc_status_color, rc_status_text, rc_kick_section,
         rc_config.port,
-        rc_ap_chk, rc_sta_chk, rc_vpn_chk,
+        rc_ap_chk, rc_sta_chk, net_is_bridge() ? "Bridge (all but AP)" : uplink_name(), rc_vpn_chk,
         (unsigned long)rc_config.idle_timeout_sec, rc_fp);
     SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
 
@@ -2304,6 +2389,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
             case CHIP_ESP32C5: chip_model = "ESP32-C5"; break;
             case CHIP_ESP32C6: chip_model = "ESP32-C6"; break;
             case CHIP_ESP32H2: chip_model = "ESP32-H2"; break;
+            case CHIP_ESP32P4: chip_model = "ESP32-P4"; break;
             default:           chip_model = "Unknown"; break;
         }
         const esp_partition_t *running = esp_ota_get_running_partition();
@@ -2331,7 +2417,7 @@ static esp_err_t config_get_handler(httpd_req_t *req)
         char danger[2560];
         snprintf(danger, sizeof(danger), CONFIG_CHUNK_DANGER,
             (s_web_bind & RC_BIND_AP)  ? "checked" : "",
-            (s_web_bind & RC_BIND_STA) ? "checked" : "",
+            (s_web_bind & RC_BIND_STA) ? "checked" : "", net_is_bridge() ? "Bridge (all but AP)" : uplink_name(),
             (s_web_bind & RC_BIND_VPN) ? "checked" : "");
         SEND_CHUNK(req, danger, HTTPD_RESP_USE_STRLEN);
     }
@@ -2540,13 +2626,8 @@ static esp_err_t mappings_get_handler(httpd_req_t *req)
                                 if (strcmp(iface_param, "VPN") == 0) iface = 1;
                             }
                             add_portmap(proto, ext_port, int_ip, int_port, iface);
-#if CONFIG_ETH_UPLINK
                             ESP_LOGI(TAG, "Added port mapping: %s %s %d -> %s:%d",
-                                     iface ? "VPN" : "ETH", param1, ext_port, param3, int_port);
-#else
-                            ESP_LOGI(TAG, "Added port mapping: %s %s %d -> %s:%d",
-                                     iface ? "VPN" : "STA", param1, ext_port, param3, int_port);
-#endif
+                                     iface ? "VPN" : uplink_name(), param1, ext_port, param3, int_port);
                         } else {
                             /* Redirect back with error parameter */
                             char redirect_url[128];
@@ -2696,10 +2777,13 @@ static esp_err_t mappings_get_handler(httpd_req_t *req)
     }
 
     /* Chunk 7: DHCP reservations heading */
+    if (net_is_bridge()) {
+        SEND_CHUNK(req, BRIDGE_MODE_NOTE, HTTPD_RESP_USE_STRLEN);
+    }
     SEND_CHUNK(req, MAPPINGS_CHUNK_MID3, HTTPD_RESP_USE_STRLEN);
 
     /* DHCP Pool info */
-    {
+    if (!net_is_bridge()) {
         uint32_t start_ip, end_ip;
         get_dhcp_pool_range(my_ap_ip, &start_ip, &end_ip);
         esp_ip4_addr_t start_addr, end_addr;
@@ -2793,11 +2877,7 @@ static esp_err_t mappings_get_handler(httpd_req_t *req)
                     "<td>%d</td>"
                     "<td><a href='/mappings?del_proto=%s&del_port=%d' class='red-button'>Delete</a></td>"
                     "</tr>",
-#if CONFIG_ETH_UPLINK
-                    portmap_tab[i].iface == 1 ? "VPN" : "ETH",
-#else
-                    portmap_tab[i].iface == 1 ? "VPN" : "STA",
-#endif
+                    portmap_tab[i].iface == 1 ? "VPN" : uplink_name(),
                     portmap_tab[i].proto == PROTO_TCP ? "TCP" : "UDP",
                     portmap_tab[i].mport,
                     ip_or_name,
@@ -2815,6 +2895,8 @@ static esp_err_t mappings_get_handler(httpd_req_t *req)
                 HTTPD_RESP_USE_STRLEN);
         }
 
+        SEND_CHUNK(req, MAPPINGS_CHUNK_PORTFWD_FORM, HTTPD_RESP_USE_STRLEN);
+        SEND_CHUNK(req, uplink_is_eth() ? PORTMAP_UPLINK_OPTION_ETH : PORTMAP_UPLINK_OPTION_STA, HTTPD_RESP_USE_STRLEN);
         SEND_CHUNK(req, MAPPINGS_CHUNK_PORTFWD_TAIL, HTTPD_RESP_USE_STRLEN);
     } else {
         SEND_CHUNK(req,
@@ -3224,7 +3306,6 @@ static void url_encode(const char *src, char *dst, size_t dst_len)
     dst[i] = '\0';
 }
 
-#if !CONFIG_ETH_UPLINK
 /* WiFi Scan page GET handler - NOT password protected */
 static esp_err_t scan_get_handler(httpd_req_t *req)
 {
@@ -3412,9 +3493,7 @@ static httpd_uri_t scanp = {
     .method    = HTTP_GET,
     .handler   = scan_get_handler,
 };
-#endif
 
-#if !CONFIG_ETH_UPLINK
 /* Getting Started page GET handler */
 static esp_err_t setup_get_handler(httpd_req_t *req)
 {
@@ -3467,7 +3546,6 @@ static esp_err_t setup_get_handler(httpd_req_t *req)
                 }
             }
 
-#if !CONFIG_ETH_UPLINK
             /* Handle STA settings */
             if (httpd_query_key_value(buf, "ssid", param1, sizeof(param1)) == ESP_OK) {
                 preprocess_string(param1);
@@ -3502,15 +3580,14 @@ static esp_err_t setup_get_handler(httpd_req_t *req)
                     argv[1] = esc1;
                     argv[2] = esc2;
                     set_sta(argc, argv);
-                    esp_timer_start_once(restart_timer, 500000);
+                    free(buf);
+                    return reboot_with_page(req, true);
                 }
             }
-#endif
         }
         free(buf);
     }
 
-#if !CONFIG_ETH_UPLINK
     /* Check for SSID pre-fill from scan page */
     char prefill_ssid[64] = "";
     buf_len = httpd_req_get_url_query_len(req) + 1;
@@ -3523,7 +3600,6 @@ static esp_err_t setup_get_handler(httpd_req_t *req)
         }
         if (buf) free(buf);
     }
-#endif
 
     /* Render page */
     httpd_resp_set_type(req, "text/html");
@@ -3538,15 +3614,10 @@ static esp_err_t setup_get_handler(httpd_req_t *req)
     /* Sized for the worst case once the two escaped SSID fields are fixed-size
      * stack buffers (~1500 bytes); the default 1024 would risk truncation. */
     char section[1536];
-#if CONFIG_ETH_UPLINK
-    snprintf(section, sizeof(section), SETUP_CHUNK_FORM,
-        safe_ap_ssid, "", "");
-#else
     char safe_ssid[200];
     html_escape_to(safe_ssid, sizeof(safe_ssid), prefill_ssid[0] ? prefill_ssid : ssid);
     snprintf(section, sizeof(section), SETUP_CHUNK_FORM,
         safe_ap_ssid, safe_ssid, (strlen(passwd) == 0) ? "checked" : "");
-#endif
     SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
 
     SEND_CHUNK(req, NULL, 0);
@@ -3558,7 +3629,6 @@ static httpd_uri_t setupp = {
     .method    = HTTP_GET,
     .handler   = setup_get_handler,
 };
-#endif /* !CONFIG_ETH_UPLINK */
 
 /* VPN page GET handler */
 static esp_err_t vpn_get_handler(httpd_req_t *req)
@@ -3586,11 +3656,9 @@ static esp_err_t vpn_get_handler(httpd_req_t *req)
             ESP_LOGI(TAG, "VPN query => %s", buf);
 
             char param[128];
-            bool has_config = false;
 
             /* Check if this is a form submission */
             if (httpd_query_key_value(buf, "vpn_enabled", param, sizeof(param)) == ESP_OK) {
-                has_config = true;
                 nvs_handle_t nvs;
                 if (nvs_open(PARAM_NAMESPACE, NVS_READWRITE, &nvs) == ESP_OK) {
                     nvs_set_i32(nvs, "vpn_enabled", atoi(param));
@@ -3647,13 +3715,9 @@ static esp_err_t vpn_get_handler(httpd_req_t *req)
                     nvs_commit(nvs);
                     nvs_close(nvs);
                     ESP_LOGI(TAG, "VPN settings saved, scheduling restart");
-                    esp_timer_start_once(restart_timer, 500000);
+                    free(buf);
+                    return reboot_with_page(req, true);
                 }
-            }
-
-            /* If config was submitted, let the JS handle the "rebooting" message */
-            if (has_config) {
-                /* Fall through to render the page (JS will detect query params and show reboot msg) */
             }
         }
         if (buf) free(buf);
@@ -3677,6 +3741,10 @@ static esp_err_t vpn_get_handler(httpd_req_t *req)
 
     /* Mid (script) */
     SEND_CHUNK(req, VPN_CHUNK_MID, HTTPD_RESP_USE_STRLEN);
+    if (send_reboot_script(req) != ESP_OK) return ESP_FAIL;
+    if (net_is_bridge()) {
+        SEND_CHUNK(req, BRIDGE_MODE_NOTE, HTTPD_RESP_USE_STRLEN);
+    }
 
     /* Status section */
     SEND_CHUNK(req, "<h2>Status</h2><div class='status-table'><table>", HTTPD_RESP_USE_STRLEN);
@@ -3808,7 +3876,7 @@ httpd_handle_t start_webserver(uint16_t port)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = port;
     config.stack_size = 16384;  // Large stack needed for mappings page with 3x 2KB HTML buffers
-    config.max_uri_handlers = 14;
+    config.max_uri_handlers = 15;
     config.max_uri_len = 1024;
     config.open_fn = http_open_fn;
     /* Fail a stalled send/recv fast (default 5s) so an abandoned connection
@@ -3834,6 +3902,7 @@ httpd_handle_t start_webserver(uint16_t port)
     }
 
     esp_timer_create(&restart_timer_args, &restart_timer);
+    snprintf(boot_id, sizeof(boot_id), "%08lx", (unsigned long)esp_random());
 
     // Start the httpd server
     ESP_LOGI(TAG, "Starting server on port: '%d'", config.server_port);
@@ -3845,37 +3914,28 @@ httpd_handle_t start_webserver(uint16_t port)
         httpd_register_uri_handler(server, &configp);
         httpd_register_uri_handler(server, &mappingsp);
         httpd_register_uri_handler(server, &firewallp);
-#if !CONFIG_ETH_UPLINK
-        httpd_register_uri_handler(server, &scanp);
-#endif
+        if (sta_role != NET_ROLE_OFF) {
+            httpd_register_uri_handler(server, &scanp);
+            httpd_register_uri_handler(server, &setupp);
+        }
         httpd_register_uri_handler(server, &vpnp);
-#if !CONFIG_ETH_UPLINK
-        httpd_register_uri_handler(server, &setupp);
-#endif
+        httpd_register_uri_handler(server, &boot_idp);
         httpd_register_uri_handler(server, &favicon_uri);
         httpd_register_uri_handler(server, &config_exportp);
         httpd_register_uri_handler(server, &config_importp);
         httpd_register_uri_handler(server, &vpn_importp);
         httpd_register_uri_handler(server, &ota_uploadp);
 
-#if CONFIG_ETH_UPLINK
-        // In ETH mode, start captive portal if router appears unconfigured
-        if (strlen(ap_passwd) == 0 && !is_web_password_set()) {
-            ESP_LOGI(TAG, "No AP/web password set, starting captive portal DNS");
-            httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, captive_redirect_handler);
-            web_server_start_captive_dns();
-        }
-#else
         // Start captive portal DNS only while the router is unconfigured: no
-        // upstream WiFi, open AP and no web password. A deliberately standalone
-        // AP (password set) must not trap clients in the portal (issue #280).
-        if ((ssid == NULL || strlen(ssid) == 0) &&
+        // upstream WiFi (or Ethernet uplink), open AP and no web password. A
+        // deliberately standalone AP (password set) must not trap clients in the
+        // portal (issue #280).
+        if (!net_is_bridge() && (uplink_is_eth() || ssid == NULL || strlen(ssid) == 0) &&
             strlen(ap_passwd) == 0 && !is_web_password_set()) {
             ESP_LOGI(TAG, "Router unconfigured, starting captive portal DNS");
             httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, captive_redirect_handler);
             web_server_start_captive_dns();
         }
-#endif
 
         return server;
     }

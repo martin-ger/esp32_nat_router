@@ -44,6 +44,7 @@
 #include "driver/temperature_sensor.h"
 #endif
 #include "router_globals.h"
+#include "net_bridge.h"
 #include "cmd_router.h"
 #include "pcap_capture.h"
 #include "acl.h"
@@ -63,12 +64,9 @@ extern void    web_ui_set_bind(uint8_t bind);
 static const char *TAG = "cmd_router";
 
 static void register_set_hostname(void);
-#if !CONFIG_ETH_UPLINK
 static void register_set_sta(void);
 static void register_set_mac(void);
-#else
-static void register_set_ap_mac_only(void);
-#endif
+static void register_set_role(void);
 static void register_set_sta_static(void);
 static void register_set_ap(void);
 static void register_set_ap_ip(void);
@@ -76,7 +74,7 @@ static void register_set_ap_hidden(void);
 static void register_set_ap_known_only(void);
 static void register_set_ap_auth(void);
 static void register_ap(void);
-#if CONFIG_ETH_UPLINK
+#if CONFIG_ETH_INTERFACE
 static void register_set_ap_channel(void);
 #endif
 static void register_set_ap_dns(void);
@@ -107,9 +105,7 @@ static void register_syslog_cmd(void);
 static void register_set_oled(void);
 static void register_set_oled_gpio(void);
 #endif
-#if !CONFIG_ETH_UPLINK
 static void register_scan(void);
-#endif
 #if WIFI_HAS_5GHZ
 static void register_set_sta_band(void);
 #endif
@@ -420,15 +416,10 @@ esp_err_t vpn_import_conf(const char *text)
 void register_router(void)
 {
     register_show();
-#if !CONFIG_ETH_UPLINK
+    register_set_role();
     register_set_sta();
     register_set_mac();
-#else
-    register_set_ap_mac_only();
-#endif
-#if !CONFIG_ETH_UPLINK
     register_scan();
-#endif
     register_set_sta_static();
     register_set_ap();
     register_set_ap_ip();
@@ -453,7 +444,7 @@ void register_router(void)
     register_set_ap_known_only();
     register_set_ap_auth();
     register_ap();
-#if CONFIG_ETH_UPLINK
+#if CONFIG_ETH_INTERFACE
     register_set_ap_channel();
 #endif
     register_set_hostname();
@@ -474,7 +465,83 @@ void register_router(void)
 #endif
 }
 
-#if !CONFIG_ETH_UPLINK
+#if CONFIG_ETH_INTERFACE
+#define ROLE_INTERFACES "<sta|eth>"
+#else
+#define ROLE_INTERFACES "sta"
+#endif
+
+/* 'set_role' command - choose what each interface is used for */
+static int set_role_cmd(int argc, char **argv)
+{
+    net_role_t sta, eth;
+    net_roles_get_saved(&sta, &eth);
+
+    if (argc != 3) {
+        printf("%s\n", net_mode_name(sta, eth));
+        printf("  sta: %s\n", net_role_name(sta));
+#if CONFIG_ETH_INTERFACE
+        printf("  eth: %s\n", net_role_name(eth));
+#endif
+        printf("  ap:  %s\n", ap_disabled ? "off" : "lan");
+        printf("\nUsage: set_role " ROLE_INTERFACES " <wan|lan|off>\n");
+        printf("  wan: uplink of the router. Only one interface can have this role.\n");
+        printf("  lan: together with the AP. Without a WAN, the LAN interfaces are bridged:\n");
+        printf("       no NAT, addresses come from the network they are connected to.\n");
+        printf("  Use 'ap <enable|disable>' for the access point.\n");
+        return argc == 1 ? 0 : 1;
+    }
+
+    net_if_t netif;
+    if (strcasecmp(argv[1], "sta") == 0) {
+        netif = NET_IF_STA;
+#if CONFIG_ETH_INTERFACE
+    } else if (strcasecmp(argv[1], "eth") == 0) {
+        netif = NET_IF_ETH;
+#endif
+    } else {
+        printf("Unknown interface '%s' (valid: " ROLE_INTERFACES ")\n", argv[1]);
+        return 1;
+    }
+
+    net_role_t role;
+    if (strcasecmp(argv[2], "wan") == 0) {
+        role = NET_ROLE_WAN;
+    } else if (strcasecmp(argv[2], "lan") == 0) {
+        role = NET_ROLE_LAN;
+    } else if (strcasecmp(argv[2], "off") == 0) {
+        role = NET_ROLE_OFF;
+    } else {
+        printf("Unknown role '%s' (valid: wan, lan, off)\n", argv[2]);
+        return 1;
+    }
+
+    esp_err_t err = net_role_set(netif, role);
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        printf("Not possible: the AP would be left without a connection. Give the other interface a role first.\n");
+        return 1;
+    }
+    if (err != ESP_OK) {
+        printf("Failed to save setting\n");
+        return err;
+    }
+    net_roles_get_saved(&sta, &eth);
+    printf("%s: sta=%s, eth=%s\n", net_mode_name(sta, eth), net_role_name(sta), net_role_name(eth));
+    printf("Restart the device for changes to take effect.\n");
+    return 0;
+}
+
+static void register_set_role(void)
+{
+    const esp_console_cmd_t cmd = {
+        .command = "set_role",
+        .help = "Router or bridge: set the role of an interface (requires restart)",
+        .hint = " " ROLE_INTERFACES " <wan|lan|off>",
+        .func = &set_role_cmd,
+    };
+    ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
+}
+
 /** Arguments used by 'set_sta' function */
 static struct {
     struct arg_str* ssid;
@@ -579,7 +646,6 @@ static void register_set_sta(void)
     };
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
-#endif
 
 
 /** Arguments used by 'set_sta_static' function */
@@ -700,17 +766,14 @@ esp_err_t set_mac(const char *key, const char *interface, int argc, char **argv)
     return err;
 }
 
-#if !CONFIG_ETH_UPLINK
 int set_sta_mac(int argc, char **argv) {
     return set_mac("mac", "STA", argc, argv);
 }
-#endif
 
 int set_ap_mac(int argc, char **argv) {
     return set_mac("ap_mac", "AP", argc, argv);
 }
 
-#if !CONFIG_ETH_UPLINK
 static void register_set_mac(void)
 {
     set_mac_arg.mac0 = arg_int1(NULL, NULL, "<octet>", "First octet");
@@ -739,27 +802,6 @@ static void register_set_mac(void)
     };
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd_ap) );
 }
-#else
-static void register_set_ap_mac_only(void)
-{
-    set_mac_arg.mac0 = arg_int1(NULL, NULL, "<octet>", "First octet");
-    set_mac_arg.mac1 = arg_int1(NULL, NULL, "<octet>", "Second octet");
-    set_mac_arg.mac2 = arg_int1(NULL, NULL, "<octet>", "Third octet");
-    set_mac_arg.mac3 = arg_int1(NULL, NULL, "<octet>", "Fourth octet");
-    set_mac_arg.mac4 = arg_int1(NULL, NULL, "<octet>", "Fifth octet");
-    set_mac_arg.mac5 = arg_int1(NULL, NULL, "<octet>", "Sixth octet");
-    set_mac_arg.end = arg_end(6);
-
-    const esp_console_cmd_t cmd_ap = {
-        .command = "set_ap_mac",
-        .help = "Set MAC address of the AP interface",
-        .hint = NULL,
-        .func = &set_ap_mac,
-        .argtable = &set_mac_arg
-    };
-    ESP_ERROR_CHECK( esp_console_cmd_register(&cmd_ap) );
-}
-#endif
 
 /** Arguments used by 'set_ap' function */
 static struct {
@@ -1010,18 +1052,20 @@ static void register_set_hostname(void)
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
 
-/* Format web UI bind mask as a string, e.g. "AP STA " (or "AP ETH " for ETH_UPLINK) */
+/* Format web UI bind mask as a string, e.g. "AP STA " (or "AP ETH " with Ethernet uplink) */
 static void fmt_web_bind(uint8_t bind, char *buf)
 {
     buf[0] = '\0';
     if (bind & RC_BIND_AP)  strcat(buf, "AP ");
-#if CONFIG_ETH_UPLINK
-    if (bind & RC_BIND_STA) strcat(buf, "ETH ");
-#else
-    if (bind & RC_BIND_STA) strcat(buf, "STA ");
-#endif
+    if (bind & RC_BIND_STA) { strcat(buf, uplink_name()); strcat(buf, " "); }
     if (bind & RC_BIND_VPN) strcat(buf, "VPN ");
     if (buf[0] == '\0') strcpy(buf, "(none)");
+}
+
+/* Argument of 'web_ui bind' for the uplink. In a bridge: all hosts not on the AP */
+static const char *web_bind_uplink_arg(void)
+{
+    return net_is_bridge() ? "br" : uplink_is_eth() ? "eth" : "sta";
 }
 
 /* 'web_ui' command */
@@ -1041,11 +1085,7 @@ static int web_ui_cmd(int argc, char **argv)
         printf("  web_ui enable                     - Enable web interface (after reboot)\n");
         printf("  web_ui disable                    - Disable web interface (after reboot)\n");
         printf("  web_ui port <port>                - Set web server port (after reboot)\n");
-#if CONFIG_ETH_UPLINK
-        printf("  web_ui bind <ap|eth|vpn|all>      - Set allowed interfaces (takes effect immediately)\n");
-#else
-        printf("  web_ui bind <ap|sta|vpn|all>      - Set allowed interfaces (takes effect immediately)\n");
-#endif
+        printf("  web_ui bind <ap|%s|vpn|all>      - Set allowed interfaces (takes effect immediately)\n", web_bind_uplink_arg());
         if (lock != NULL) free(lock);
         return 0;
     }
@@ -1089,13 +1129,9 @@ static int web_ui_cmd(int argc, char **argv)
             char bind_str[20];
             fmt_web_bind(web_ui_get_bind(), bind_str);
             printf("Current web UI bind: %s\n", bind_str);
-#if CONFIG_ETH_UPLINK
-            printf("Usage: web_ui bind <ap|eth|vpn|all>\n");
-            printf("  Interfaces may be comma-separated: web_ui bind ap,eth\n");
-#else
-            printf("Usage: web_ui bind <ap|sta|vpn|all>\n");
-            printf("  Interfaces may be comma-separated: web_ui bind ap,sta\n");
-#endif
+            const char *uplink = web_bind_uplink_arg();
+            printf("Usage: web_ui bind <ap|%s|vpn|all>\n", uplink);
+            printf("  Interfaces may be comma-separated: web_ui bind ap,%s\n", uplink);
             return 0;
         }
         /* Parse comma-separated interface list or "all" */
@@ -1108,18 +1144,10 @@ static int web_ui_cmd(int argc, char **argv)
             char *tok = strtok(arg, ",");
             while (tok) {
                 if      (strcmp(tok, "ap") == 0 || strcmp(tok, "AP") == 0)   bind |= RC_BIND_AP;
-#if CONFIG_ETH_UPLINK
-                else if (strcmp(tok, "eth") == 0 || strcmp(tok, "ETH") == 0) bind |= RC_BIND_STA;
-#else
-                else if (strcmp(tok, "sta") == 0 || strcmp(tok, "STA") == 0) bind |= RC_BIND_STA;
-#endif
+                else if (strcasecmp(tok, uplink_name()) == 0) bind |= RC_BIND_STA;
                 else if (strcmp(tok, "vpn") == 0 || strcmp(tok, "VPN") == 0) bind |= RC_BIND_VPN;
                 else {
-#if CONFIG_ETH_UPLINK
-                    printf("Unknown interface '%s' (valid: ap, eth, vpn, all)\n", tok);
-#else
-                    printf("Unknown interface '%s' (valid: ap, sta, vpn, all)\n", tok);
-#endif
+                    printf("Unknown interface '%s' (valid: ap, %s, vpn, all)\n", tok, web_bind_uplink_arg());
                     return 1;
                 }
                 tok = strtok(NULL, ",");
@@ -1151,13 +1179,12 @@ static void register_web_ui(void)
                 "  web_ui enable                  - Enable web interface (after reboot)\n"
                 "  web_ui disable                 - Disable web interface (after reboot)\n"
                 "  web_ui port <port>             - Set web server port (after reboot)\n"
-#if CONFIG_ETH_UPLINK
-                "  web_ui bind <ap|eth|vpn|all>   - Set allowed interfaces (immediate)",
-        .hint = " <enable|disable|port|bind>",
+#if CONFIG_ETH_INTERFACE
+                "  web_ui bind <ap|sta|eth|br|vpn|all> - Set allowed interfaces (immediate)",
 #else
-                "  web_ui bind <ap|sta|vpn|all>   - Set allowed interfaces (immediate)",
-        .hint = " <enable|disable|port|bind>",
+                "  web_ui bind <ap|sta|br|vpn|all> - Set allowed interfaces (immediate)",
 #endif
+        .hint = " <enable|disable|port|bind>",
         .func = &web_ui_cmd,
     };
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
@@ -1409,6 +1436,10 @@ int portmap(int argc, char **argv)
     }
     uint16_t int_port = portmap_args.int_port->ival[0];
 
+    if (add && net_is_bridge()) {
+        printf("Not available in bridge mode: the devices are part of the main network.\n");
+        return 1;
+    }
     if (add) {
         /* Validate internal IP is in same /24 network as AP interface */
         if ((int_ip & 0x00FFFFFF) != (my_ap_ip & 0x00FFFFFF)) {
@@ -1435,13 +1466,8 @@ int portmap(int argc, char **argv)
         if (portmap_args.iface->count > 0) {
             if (strcasecmp(portmap_args.iface->sval[0], "VPN") == 0) {
                 iface = 1;
-#if CONFIG_ETH_UPLINK
-            } else if (strcasecmp(portmap_args.iface->sval[0], "ETH") != 0) {
-                printf("Interface must be 'ETH' or 'VPN'\n");
-#else
-            } else if (strcasecmp(portmap_args.iface->sval[0], "STA") != 0) {
-                printf("Interface must be 'STA' or 'VPN'\n");
-#endif
+            } else if (strcasecmp(portmap_args.iface->sval[0], uplink_name()) != 0) {
+                printf("Interface must be '%s' or 'VPN'\n", uplink_name());
                 return 1;
             }
         }
@@ -1461,11 +1487,11 @@ static void register_portmap(void)
     portmap_args.ext_port = arg_int1(NULL, NULL, "<ext_portno>", "external port number");
     portmap_args.int_ip = arg_str1(NULL, NULL, "<int_ip>", "internal IP or device name");
     portmap_args.int_port = arg_int1(NULL, NULL, "<int_portno>", "internal port number");
-#if CONFIG_ETH_UPLINK
-    portmap_args.iface = arg_str0(NULL, NULL, "[ETH|VPN]", "interface (default: ETH)");
-#else
-    portmap_args.iface = arg_str0(NULL, NULL, "[STA|VPN]", "interface (default: STA)");
-#endif
+    if (uplink_is_eth()) {
+        portmap_args.iface = arg_str0(NULL, NULL, "[ETH|VPN]", "interface (default: ETH)");
+    } else {
+        portmap_args.iface = arg_str0(NULL, NULL, "[STA|VPN]", "interface (default: STA)");
+    }
     portmap_args.end = arg_end(6);
 
     const esp_console_cmd_t cmd = {
@@ -1557,15 +1583,13 @@ static int show(int argc, char **argv)
         format_boot_time(boot_time_str, sizeof(boot_time_str));
         printf("Uptime: %s (since %s)\n", uptime_str, boot_time_str);
 
+        printf("Mode: %s%s\n", net_mode_name(sta_role, eth_role),
+               net_recovery ? ", temporary: the bridge has no connection" : "");
+
         // Connection status
-#if CONFIG_ETH_UPLINK
-        if (ap_connect) {
-            printf("Uplink ETH: connected\n");
-        } else {
-            printf("Uplink ETH: not connected\n");
-        }
-#else
-        if (ap_connect) {
+        if (sta_role == NET_ROLE_OFF) {
+            printf("Uplink ETH: %s\n", ap_connect ? "connected" : "not connected");
+        } else if (ap_connect) {
             wifi_ap_record_t ap_info;
             if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
 #if WIFI_HAS_5GHZ
@@ -1582,7 +1606,6 @@ static int show(int argc, char **argv)
         } else {
             printf("Uplink AP: not connected\n");
         }
-#endif
         if (ap_connect) {
             ip4_addr_t addr;
             addr.addr = my_ip;
@@ -1674,7 +1697,26 @@ static int show(int argc, char **argv)
                 }
             }
         }
-        
+
+        // Devices on the bridged Ethernet port
+        if (eth_role == NET_ROLE_LAN && sta_role != NET_ROLE_OFF) {
+            br_host_t *hosts = malloc(64 * sizeof(br_host_t));
+            int count = hosts ? net_bridge_get_hosts(hosts, 64) : 0;
+            printf("\nEthernet Devices:\n");
+            for (int i = 0; i < count; i++) {
+                if (hosts[i].port != BR_PORT_ETH) continue;
+                const uint8_t *m = hosts[i].mac;
+                printf("%02X:%02X:%02X:%02X:%02X:%02X  ", m[0], m[1], m[2], m[3], m[4], m[5]);
+                if (hosts[i].ip != 0) {
+                    ip4_addr_t addr = { .addr = hosts[i].ip };
+                    printf(IPSTR "\n", IP2STR(&addr));
+                } else {
+                    printf("N/A\n");
+                }
+            }
+            free(hosts);
+        }
+
     } else if (strcmp(type, "config") == 0) {
         // Show config
         char* static_ip = NULL;
@@ -1693,49 +1735,52 @@ static int show(int argc, char **argv)
         printf("====================\n");
 
         bool hide_pw = remote_console_is_capturing();
-#if CONFIG_ETH_UPLINK
-        printf("Uplink: Ethernet (LAN8720)\n");
-#else
-        char* ssid = NULL;
-        char* ent_username = NULL;
-        char* ent_identity = NULL;
-        char* passwd = NULL;
-        get_config_param_str("ssid", &ssid);
-        get_config_param_str("ent_username", &ent_username);
-        get_config_param_str("ent_identity", &ent_identity);
-        get_config_param_str("passwd", &passwd);
+#if CONFIG_ETH_INTERFACE
+        printf("Ethernet (" ETH_PHY_NAME "): %s\n", net_role_name(eth_role));
+#endif
+        printf("WiFi client: %s\n", net_role_name(sta_role));
+        printf("Mode: %s\n", net_mode_name(sta_role, eth_role));
+        if (sta_role != NET_ROLE_OFF) {
+            char* ssid = NULL;
+            char* ent_username = NULL;
+            char* ent_identity = NULL;
+            char* passwd = NULL;
+            get_config_param_str("ssid", &ssid);
+            get_config_param_str("ent_username", &ent_username);
+            get_config_param_str("ent_identity", &ent_identity);
+            get_config_param_str("passwd", &passwd);
 
-        printf("STA Settings:\n");
-        printf("  SSID: %s\n", ssid != NULL ? ssid : "<undef>");
-        printf("  Password: %s\n", passwd == NULL ? "<undef>" : hide_pw ? "***" : passwd);
-        if ((ent_username != NULL) && (strlen(ent_username) > 0)) {
-            printf("  Enterprise Username: %s\n", ent_username);
-            if ((ent_identity != NULL) && (strlen(ent_identity) > 0)) {
-                printf("  Enterprise Identity: %s\n", ent_identity);
+            printf("STA Settings:\n");
+            printf("  SSID: %s\n", ssid != NULL ? ssid : "<undef>");
+            printf("  Password: %s\n", passwd == NULL ? "<undef>" : hide_pw ? "***" : passwd);
+            if ((ent_username != NULL) && (strlen(ent_username) > 0)) {
+                printf("  Enterprise Username: %s\n", ent_username);
+                if ((ent_identity != NULL) && (strlen(ent_identity) > 0)) {
+                    printf("  Enterprise Identity: %s\n", ent_identity);
+                }
+                const char* eap_names[] = {"Auto", "PEAP", "TTLS", "TLS"};
+                const char* phase2_names[] = {"MSCHAPv2", "MSCHAP", "PAP", "CHAP"};
+                printf("  EAP Method: %s\n", (eap_method >= 0 && eap_method <= 3) ? eap_names[eap_method] : "Unknown");
+                printf("  TTLS Phase 2: %s\n", (ttls_phase2 >= 0 && ttls_phase2 <= 3) ? phase2_names[ttls_phase2] : "Unknown");
+                printf("  CA Cert Bundle: %s\n", use_cert_bundle ? "enabled" : "disabled");
+                printf("  Time Check: %s\n", disable_time_check ? "disabled" : "enabled");
+            } else {
+                printf("  Enterprise: <not active>\n");
             }
-            const char* eap_names[] = {"Auto", "PEAP", "TTLS", "TLS"};
-            const char* phase2_names[] = {"MSCHAPv2", "MSCHAP", "PAP", "CHAP"};
-            printf("  EAP Method: %s\n", (eap_method >= 0 && eap_method <= 3) ? eap_names[eap_method] : "Unknown");
-            printf("  TTLS Phase 2: %s\n", (ttls_phase2 >= 0 && ttls_phase2 <= 3) ? phase2_names[ttls_phase2] : "Unknown");
-            printf("  CA Cert Bundle: %s\n", use_cert_bundle ? "enabled" : "disabled");
-            printf("  Time Check: %s\n", disable_time_check ? "disabled" : "enabled");
-        } else {
-            printf("  Enterprise: <not active>\n");
-        }
 
 
 #if WIFI_HAS_5GHZ
-        {
-            const char *band_names[] = {"auto", "2.4 GHz", "5 GHz"};
-            printf("  Band preference: %s\n", band_names[sta_band <= STA_BAND_5G ? sta_band : 0]);
-        }
+            {
+                const char *band_names[] = {"auto", "2.4 GHz", "5 GHz"};
+                printf("  Band preference: %s\n", band_names[sta_band <= STA_BAND_5G ? sta_band : 0]);
+            }
 #endif
 
-        if (ssid != NULL) free(ssid);
-        if (ent_username != NULL) free(ent_username);
-        if (ent_identity != NULL) free(ent_identity);
-        if (passwd != NULL) free(passwd);
-#endif
+            if (ssid != NULL) free(ssid);
+            if (ent_username != NULL) free(ent_username);
+            if (ent_identity != NULL) free(ent_identity);
+            if (passwd != NULL) free(passwd);
+        }
 
         if (static_ip != NULL && strlen(static_ip) > 0) {
             printf("  Static IP: %s\n", static_ip);
@@ -1749,17 +1794,26 @@ static int show(int argc, char **argv)
         printf("\nAP Settings:\n");
         printf("  SSID: %s\n", ap_ssid != NULL ? ap_ssid : "<undef>");
         printf("  Password: %s\n", ap_passwd == NULL ? "<undef>" : hide_pw ? "***" : ap_passwd);
-        ip4_addr_t addr;
-        addr.addr = my_ap_ip;
-        printf("  IP Address: " IPSTR "\n", IP2STR(&addr));
+        if (net_is_bridge()) {
+            printf("  IP Address: none (bridge)\n");
+        } else {
+            ip4_addr_t addr;
+            addr.addr = my_ap_ip;
+            printf("  IP Address: " IPSTR "\n", IP2STR(&addr));
+        }
         printf("  DNS Server: %s\n", (ap_dns && ap_dns[0]) ? ap_dns : "(upstream)");
         {
             const char *auth_modes[] = {"WPA2/WPA3", "WPA2", "WPA3"};
             printf("  Security: %s\n", auth_modes[ap_authmode <= 2 ? ap_authmode : 0]);
         }
-#if CONFIG_ETH_UPLINK
-        printf("  Channel: %s", ap_channel > 0 ? "" : "auto\n");
-        if (ap_channel > 0) printf("%d\n", ap_channel);
+#if CONFIG_ETH_INTERFACE
+        if (sta_role != NET_ROLE_OFF) {
+            printf("  Channel: same as uplink\n");
+        } else if (ap_channel > 0) {
+            printf("  Channel: %d\n", ap_channel);
+        } else {
+            printf("  Channel: auto\n");
+        }
 #endif
 
         char* web_lock = NULL;
@@ -2003,8 +2057,9 @@ int dhcp_reserve(int argc, char **argv)
             return 1;
         }
 
-        // Validate IP is in same /24 network as AP interface
-        if (ip != 0 && (ip & 0x00FFFFFF) != (my_ap_ip & 0x00FFFFFF)) {
+        // Validate IP is in same /24 network as AP interface. In a bridge the
+        // entry only blocks a client or names it.
+        if (ip != 0 && !net_is_bridge() && (ip & 0x00FFFFFF) != (my_ap_ip & 0x00FFFFFF)) {
             ip4_addr_t ap_addr, res_addr;
             ap_addr.addr = my_ap_ip;
             res_addr.addr = ip;
@@ -2985,8 +3040,8 @@ static void register_set_ap_auth(void)
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
 
-#if CONFIG_ETH_UPLINK
-/* 'set_ap_channel' command - set AP WiFi channel (ETH_UPLINK only) */
+#if CONFIG_ETH_INTERFACE
+/* 'set_ap_channel' command - set AP WiFi channel (used while the WiFi client is off) */
 static int set_ap_channel_cmd(int argc, char **argv)
 {
     if (argc < 2) {
@@ -2999,8 +3054,8 @@ static int set_ap_channel_cmd(int argc, char **argv)
     }
 
     int channel_val = atoi(argv[1]);
-    if (channel_val < 0 || channel_val > 13) {
-        printf("Invalid channel. Use 0 (auto) or 1-13.\n");
+    if (!ap_channel_is_valid(channel_val)) {
+        printf("Invalid channel. Use 0 (auto) or " AP_CHANNEL_RANGE ".\n");
         return 1;
     }
 
@@ -3011,6 +3066,14 @@ static int set_ap_channel_cmd(int argc, char **argv)
             printf("AP channel set to: auto\n");
         } else {
             printf("AP channel set to: %d\n", channel_val);
+        }
+#if WIFI_HAS_5GHZ
+        if (channel_val > 14 && strcmp(wifi_country_code, "01") == 0) {
+            printf("5 GHz needs a country code: use 'set_wifi_country <CC>', otherwise the AP stays on auto.\n");
+        }
+#endif
+        if (sta_role != NET_ROLE_OFF) {
+            printf("Not used while the WiFi client is active: the AP follows the channel of the uplink.\n");
         }
         printf("Restart the device for changes to take effect.\n");
     } else {
@@ -3023,7 +3086,7 @@ static void register_set_ap_channel(void)
 {
     const esp_console_cmd_t cmd = {
         .command = "set_ap_channel",
-        .help = "Set AP WiFi channel (0=auto, 1-13=fixed, requires restart)",
+        .help = "Set AP WiFi channel (0=auto, " AP_CHANNEL_RANGE "=fixed, requires restart)",
         .hint = NULL,
         .func = &set_ap_channel_cmd,
     };
@@ -3037,11 +3100,7 @@ static int ap_cmd(int argc, char **argv)
     if (argc < 2) {
         wifi_mode_t mode = WIFI_MODE_NULL;
         esp_wifi_get_mode(&mode);
-#if CONFIG_ETH_UPLINK
-        bool running = (mode == WIFI_MODE_AP);
-#else
         bool running = (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_AP);
-#endif
         printf("AP interface: %s\n", running ? "enabled" : "disabled");
         printf("  (NVS setting: %s)\n", ap_disabled ? "disabled" : "enabled");
         printf("\nUsage:\n");
@@ -3474,7 +3533,7 @@ static int remote_console_cmd(int argc, char **argv)
         printf("  enable              - Enable remote console (SSH)\n");
         printf("  disable             - Disable remote console\n");
         printf("  port <port>         - Set SSH port (requires restart)\n");
-        printf("  bind <ap,sta,vpn>   - Set interface binding\n");
+        printf("  bind <ap,%s,vpn>   - Set interface binding\n", web_bind_uplink_arg());
         printf("  timeout <seconds>   - Set idle timeout (0=none)\n");
         printf("  kick                - Disconnect current session\n");
         return 0;
@@ -3546,8 +3605,9 @@ static int remote_console_cmd(int argc, char **argv)
 
     } else if (strcmp(action, "bind") == 0) {
         if (argc < 3) {
-            printf("Usage: remote_console bind <ap,sta,vpn>\n");
-            printf("  Comma-separated list, e.g.: ap,sta or ap,vpn\n");
+            const char *uplink = web_bind_uplink_arg();
+            printf("Usage: remote_console bind <ap,%s,vpn>\n", uplink);
+            printf("  Comma-separated list, e.g.: ap,%s or ap,vpn\n", uplink);
             return 1;
         }
         uint8_t bind = 0;
@@ -3557,10 +3617,10 @@ static int remote_console_cmd(int argc, char **argv)
         char *token = strtok(arg_copy, ",");
         while (token) {
             if ((strcmp(token, "ap") == 0)||(strcmp(token, "AP")) == 0) bind |= RC_BIND_AP;
-            else if ((strcmp(token, "sta") == 0)||(strcmp(token, "STA") == 0)) bind |= RC_BIND_STA;
+            else if ((strcmp(token, "sta") == 0)||(strcmp(token, "STA") == 0) || strcasecmp(token, uplink_name()) == 0) bind |= RC_BIND_STA;
             else if ((strcmp(token, "vpn") == 0)||(strcmp(token, "VPN")== 0)) bind |= RC_BIND_VPN;
             else {
-                printf("Unknown interface: %s. Use: ap, sta, vpn\n", token);
+                printf("Unknown interface: %s. Use: ap, %s, vpn\n", token, web_bind_uplink_arg());
                 return 1;
             }
             token = strtok(NULL, ",");
@@ -3609,7 +3669,7 @@ static void register_remote_console_cmd(void)
                 "  remote_console enable               - Enable remote console (SSH)\n"
                 "  remote_console disable              - Disable remote console\n"
                 "  remote_console port <port>          - Set SSH port (default: 22)\n"
-                "  remote_console bind <ap,sta,vpn>    - Set interface binding\n"
+                "  remote_console bind <ap,sta|eth|br,vpn> - Set interface binding\n"
                 "  remote_console timeout <seconds>    - Set idle timeout (0=none)\n"
                 "  remote_console kick                 - Disconnect current session",
         .hint = " <action> [<args>]",
@@ -3839,7 +3899,6 @@ static void register_set_oled_gpio(void)
 
 #endif /* CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32S3 */
 
-#if !CONFIG_ETH_UPLINK
 /* Helper function to convert auth mode to string */
 static const char* auth_mode_to_str(wifi_auth_mode_t authmode)
 {
@@ -3859,6 +3918,11 @@ static const char* auth_mode_to_str(wifi_auth_mode_t authmode)
 /* 'scan' command implementation */
 static int scan_cmd(int argc, char **argv)
 {
+    if (sta_role == NET_ROLE_OFF) {
+        printf("The WiFi client is off. Enable it with 'set_role sta wan' and restart to scan.\n");
+        return 1;
+    }
+
     wifi_scan_config_t scan_config = {
         .ssid = NULL,
         .bssid = NULL,
@@ -3945,7 +4009,6 @@ static void register_scan(void)
     };
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
-#endif /* !CONFIG_ETH_UPLINK */
 
 /** Arguments used by 'set_vpn' function */
 static struct {

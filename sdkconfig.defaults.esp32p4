@@ -1,0 +1,18 @@
+# ESP32-P4 target overrides
+#
+# Chip revision: ESP-IDF 5.5.6 builds for revision 3.x silicon by default
+# (ESP32-P4NRW32X). Older 0.x/1.x chips need a separate build with
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y.
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+
+# In-package 32 MB PSRAM. Running code from PSRAM keeps the caches usable during
+# flash writes (NVS, OTA).
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+
+# Enough RAM for a deeper packet queue in front of the tcpip thread
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64

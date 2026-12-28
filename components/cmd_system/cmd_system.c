@@ -94,6 +94,7 @@ static const char* get_chip_model_name(esp_chip_model_t model)
         case CHIP_ESP32C5: return "ESP32-C5";
         case CHIP_ESP32C6: return "ESP32-C6";
         case CHIP_ESP32H2: return "ESP32-H2";
+        case CHIP_ESP32P4: return "ESP32-P4";
         default:           return "Unknown";
     }
 }
