@@ -9,6 +9,7 @@
 #include "led_strip_status.h"
 #include "router_config.h"
 #include "wifi_config.h"
+#include "vpn_config.h"
 #include "esp_log.h"
 
 static const char *TAG = "led_strip";
@@ -19,6 +20,76 @@ int led_strip_gpio = -1;
 /* ---- Private state (common) ---- */
 static volatile bool traffic_flag = false;
 static volatile bool factory_reset_flag = false;
+/* Set by led_strip_status_off(): suspend updates until reboot so the status
+ * thread can't re-light the strip between "disable" and the restart. */
+static volatile bool strip_off_flag = false;
+
+/* Colour logic shared by both drivers.  Called about every 50 ms from the
+ * status thread.
+ *
+ *   no uplink            — pulsing red
+ *   uplink, VPN disabled — green (brightness scales with client count)
+ *   VPN connecting       — pulsing blue (SNTP wait, handshake pending)
+ *   VPN connected        — steady green (traffic/client flashes suppressed)
+ *   VPN down / failed    — steady red
+ *   traffic burst        — brief white flash (only when VPN disabled)
+ *   factory reset        — alternating red/blue
+ */
+static void led_compute_rgb(uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    static uint8_t tick = 0;
+    tick++;
+
+    *r = *g = *b = 0;
+
+    if (factory_reset_flag) {
+        if (tick & 1)
+            *r = 60;
+        else
+            *b = 60;
+        return;
+    }
+
+    if (traffic_flag) {
+        traffic_flag = false;
+        /* Only flash on traffic when the VPN indicator isn't in use, so the
+         * VPN colours (steady green/red, pulsing blue) stay clean. */
+        if (ap_connect && !vpn_enabled) {
+            *r = 40; *g = 60; *b = 60;
+            return;
+        }
+    }
+
+    if (!ap_connect) {
+        uint8_t phase = tick % 40;
+        uint8_t brightness = (phase < 20) ? (5 + phase * 2) : (5 + (40 - phase) * 2);
+        *r = brightness;
+        return;
+    }
+
+    if (vpn_enabled) {
+        if (vpn_is_connected()) {
+            /* Connected: steady green */
+            *g = 40;
+            return;
+        }
+        if (vpn_is_connecting()) {
+            /* Connecting: pulsing blue */
+            uint8_t phase = tick % 40;
+            uint8_t brightness = (phase < 20) ? (5 + phase * 2) : (5 + (40 - phase) * 2);
+            *b = brightness;
+            return;
+        }
+        /* Enabled but not connected and not trying: steady red */
+        *r = 50;
+        return;
+    }
+
+    uint8_t base = 8;
+    uint8_t extra = connect_count * 6;
+    if (extra > 52) extra = 52;
+    *g = base + extra;
+}
 
 /* ======================================================================
  * ESP32-C5: bit-bang WS2812 via direct GPIO register writes
@@ -91,36 +162,19 @@ bool led_strip_is_active(void)
 
 void led_strip_status_update(void)
 {
-    if (!strip_inited)
+    if (!strip_inited || strip_off_flag)
         return;
 
-    static uint8_t tick = 0;
-    tick++;
+    uint8_t r, g, b;
+    led_compute_rgb(&r, &g, &b);
+    ws2812_send(r, g, b);
+}
 
-    if (factory_reset_flag) {
-        ws2812_send(tick & 1 ? 60 : 0, 0, tick & 1 ? 0 : 60);
-        return;
-    }
-
-    if (traffic_flag) {
-        traffic_flag = false;
-        if (ap_connect) {
-            ws2812_send(40, 60, 60);
-            return;
-        }
-    }
-
-    if (!ap_connect) {
-        uint8_t phase = tick % 40;
-        uint8_t brightness = (phase < 20) ? (5 + phase * 2) : (5 + (40 - phase) * 2);
-        ws2812_send(brightness, 0, 0);
-        return;
-    }
-
-    uint8_t base = 8;
-    uint8_t extra = connect_count * 6;
-    if (extra > 52) extra = 52;
-    ws2812_send(0, base + extra, 0);
+void led_strip_status_off(void)
+{
+    strip_off_flag = true;
+    if (strip_inited)
+        ws2812_send(0, 0, 0);
 }
 
 /* ======================================================================
@@ -189,39 +243,18 @@ bool led_strip_is_active(void)
 
 void led_strip_status_update(void)
 {
-    if (strip_handle == NULL)
+    if (strip_handle == NULL || strip_off_flag)
         return;
 
-    static uint8_t tick = 0;
-    tick++;
+    uint8_t r, g, b;
+    led_compute_rgb(&r, &g, &b);
+    strip_set_rgb(r, g, b);
+}
 
-    if (factory_reset_flag) {
-        if (tick & 1)
-            strip_set_rgb(60, 0, 0);
-        else
-            strip_set_rgb(0, 0, 60);
-        return;
-    }
-
-    if (traffic_flag) {
-        traffic_flag = false;
-        if (ap_connect) {
-            strip_set_rgb(40, 60, 60);
-            return;
-        }
-    }
-
-    if (!ap_connect) {
-        uint8_t phase = tick % 40;
-        uint8_t brightness = (phase < 20) ? (5 + phase * 2) : (5 + (40 - phase) * 2);
-        strip_set_rgb(brightness, 0, 0);
-        return;
-    }
-
-    uint8_t base = 8;
-    uint8_t extra = connect_count * 6;
-    if (extra > 52) extra = 52;
-    strip_set_rgb(0, base + extra, 0);
+void led_strip_status_off(void)
+{
+    strip_off_flag = true;
+    strip_off();
 }
 
 #endif /* CONFIG_IDF_TARGET_ESP32C5 */

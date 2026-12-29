@@ -1,11 +1,14 @@
 /* Addressable LED strip (WS2812 / SK6812) status indicator.
  *
  * Drives a single addressable LED to show router state via color:
- *   Red          — not connected to upstream AP
- *   Yellow pulse — connecting
- *   Green        — connected (brightness scales with client count)
- *   White flash  — traffic burst
- *   Red/blue     — factory-reset hold
+ *   Pulsing red   — not connected to upstream AP
+ *   Green         — connected (brightness scales with client count)
+ *   White flash   — traffic burst
+ *   Red/blue      — factory-reset hold
+ * When VPN is enabled the uplink-connected state is replaced by:
+ *   Pulsing blue  — VPN connecting / handshake pending
+ *   Steady green  — VPN connected
+ *   Steady red    — VPN enabled but not connected (failed / peer down)
  *
  * Configured via NVS key "ls_gpio" (-1 = disabled, default).
  * Mutually exclusive with the plain GPIO LED (led_gpio).
@@ -53,6 +56,12 @@ bool led_strip_is_active(void);
  * Called from the led_status_thread at ~50 ms intervals.
  */
 void led_strip_status_update(void);
+
+/**
+ * Send one black frame to the strip so the LED latches off before the driver
+ * is disabled or the GPIO is reconfigured.  No-op if the strip is not active.
+ */
+void led_strip_status_off(void);
 
 #ifdef __cplusplus
 }

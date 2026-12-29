@@ -40,6 +40,10 @@ extern int32_t vpn_route_all;       // Route all traffic through VPN (1) or only
 esp_err_t vpn_connect(void);
 void vpn_disconnect(void);
 bool vpn_is_connected(void);
+/* True while the VPN is enabled and a connect attempt or handshake is still in
+ * progress (waiting for SNTP, initial handshake pending).  False when disabled,
+ * connected, or failed.  Safe to poll from any task. */
+bool vpn_is_connecting(void);
 void vpn_connect_task(void *pvParameters);
 
 /* Spawns vpn_connect_task unless one is already pending.  Returns false if a
