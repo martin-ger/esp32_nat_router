@@ -197,6 +197,17 @@ bool vpn_connect_task_start(void)
     return true;
 }
 
+bool vpn_is_connecting(void)
+{
+    if (!vpn_enabled) {
+        return false;
+    }
+    if (vpn_connect_pending) {
+        return true;
+    }
+    return vpn_connected && !vpn_is_connected();
+}
+
 void vpn_connect_task(void *pvParameters)
 {
     // Wait for SNTP time sync before connecting VPN

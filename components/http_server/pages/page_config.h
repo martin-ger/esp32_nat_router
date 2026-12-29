@@ -213,6 +213,20 @@ setTimeout(\"location.href = '/'\", 10000);\
 <small>" ANTENNA_BOARD_HINT " Applied immediately, no reboot needed.</small>\
 </form>"
 
+/* Status LED section - uses: enabled_checked, gpio, status_color, status_text */
+#define CONFIG_CHUNK_LED "\
+<h2>Status LED</h2>\
+<form action='' method='GET'>\
+<input type='hidden' name='led_save' value='1'/>\
+<table>\
+<tr><td>Enabled</td><td><input type='checkbox' name='ls_enabled' value='1' %s/> <span style='color:#888;font-size:0.85rem;'>single addressable LED (WS2812)</span></td></tr>\
+<tr><td>GPIO</td><td><input type='number' name='ls_gpio' value='%d' min='0' max='48' style='width: 100px;'/></td></tr>\
+<tr><td>Status</td><td><strong style='color: %s;'>%s</strong></td></tr>\
+<tr><td></td><td><input type='submit' value='Save &amp; Reboot' class='ok-button'/></td></tr>\
+</table>\
+<small>Common pin: GPIO 48 on ESP32-S3 DevKitC. Reboot required to apply.</small>\
+</form>"
+
 /* Device management and footer */
 #define CONFIG_CHUNK_TAIL "\
 <h2>Device Management</h2>\

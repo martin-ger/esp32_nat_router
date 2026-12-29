@@ -40,6 +40,7 @@
 #include "favicon_png.h"
 #include "router_globals.h"
 #include "vpn_config.h"
+#include "led_strip_status.h"
 #include "pcap_capture.h"
 #include "acl.h"
 #include "remote_console.h"
@@ -2063,6 +2064,41 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                 httpd_resp_send(req, NULL, 0);
                 return ESP_OK;
             }
+
+            /* Handle status LED settings (single form) */
+            if (httpd_query_key_value(buf, "led_save", param1, sizeof(param1)) == ESP_OK) {
+                int new_gpio = -1;
+                if (httpd_query_key_value(buf, "ls_enabled", param1, sizeof(param1)) == ESP_OK) {
+                    /* Enabled: use the submitted GPIO (default 48 if left empty) */
+                    new_gpio = (led_strip_gpio >= 0) ? led_strip_gpio : 48;
+                    if (httpd_query_key_value(buf, "ls_gpio", param1, sizeof(param1)) == ESP_OK) {
+                        preprocess_string(param1);
+                        parse_gpio_field(param1, &new_gpio);
+                    }
+                    if (new_gpio < 0) {
+                        new_gpio = 48;
+                    }
+                }
+                if (set_config_param_int("ls_gpio", new_gpio) == ESP_OK) {
+                    /* WS2812 keeps its last latched colour when the data line
+                     * stops being driven, so clear it now if we are disabling
+                     * the strip or moving it to another GPIO. */
+                    if (led_strip_gpio >= 0 && new_gpio != led_strip_gpio) {
+                        led_strip_status_off();
+                    }
+                    led_strip_gpio = new_gpio;
+                    ESP_LOGI(TAG, "Status LED %s via web",
+                             new_gpio < 0 ? "disabled" : "enabled");
+                    esp_timer_start_once(restart_timer, 500000);
+                } else {
+                    ESP_LOGW(TAG, "Failed to save status LED setting");
+                }
+                free(buf);
+                httpd_resp_set_status(req, "303 See Other");
+                httpd_resp_set_hdr(req, "Location", "/config");
+                httpd_resp_send(req, NULL, 0);
+                return ESP_OK;
+            }
         }
         free(buf);
     }
@@ -2284,6 +2320,23 @@ static esp_err_t config_get_handler(httpd_req_t *req)
             antenna_state ? "" : "selected",
             antenna_state ? "selected" : "",
             ant_color, ant_text);
+        SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
+    }
+
+    /* Chunk 8b: Status LED */
+    {
+        bool led_on = (led_strip_gpio >= 0);
+        const char* led_color = led_on ? "#4caf50" : "#888";
+        char led_text[48];
+        if (led_on) {
+            snprintf(led_text, sizeof(led_text), "Enabled - GPIO %d", led_strip_gpio);
+        } else {
+            snprintf(led_text, sizeof(led_text), "Disabled");
+        }
+        snprintf(section, sizeof(section), CONFIG_CHUNK_LED,
+            led_on ? "checked" : "",
+            led_on ? led_strip_gpio : 48,
+            led_color, led_text);
         SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
     }
 
