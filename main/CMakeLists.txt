@@ -26,3 +26,6 @@ target_compile_options(__idf_main PRIVATE -O2)
 # after the target options, so the later -Os wins for the listed files.
 set_source_files_properties(esp32_nat_router.c portmap.c dhcp_manager.c vpn_manager.c led_strip_status.c
     PROPERTIES COMPILE_OPTIONS "-Os")
+
+# vpn_manager.c extends the lwIP route hook for the VPN endpoint lookup
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip4_route_src_hook")

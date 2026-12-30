@@ -11,7 +11,12 @@
 #include "esp_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_netif.h"
+#include "esp_netif_net_stack.h"
 #include "lwip/ip_addr.h"
+#include "lwip/ip4.h"
+#include "lwip/dns.h"
+#include "lwip/netif.h"
 #include "vpn_config.h"
 #include "router_config.h"
 #include "portmap.h"
@@ -78,9 +83,8 @@ esp_err_t vpn_connect(void)
         ESP_LOGE(TAG, "WireGuard connect failed: %s", esp_err_to_name(err));
         /* Tear down whatever connect already set up (netif, UDP pcb, timer).
          * Without this, the next attempt calls netif_add() on the same static
-         * netif again and trips lwIP's "netif already added" assert. Needs an
-         * esp_wireguard that publishes ctx->netif right after creating it;
-         * older versions leave it NULL here, so the guard makes this a no-op. */
+         * netif again and trips lwIP's "netif already added" assert. netif is
+         * NULL here if creating it already failed. */
         if (wg_ctx.netif) {
             esp_wireguard_disconnect(&wg_ctx);
         }
@@ -228,6 +232,119 @@ void vpn_connect_task(void *pvParameters)
     vpn_connect();
     vpn_connect_pending = false;
     vTaskDelete(NULL);
+}
+
+/* ---- Endpoint re-resolve ----
+ *
+ * The endpoint name is resolved once at connect time. If the server's address
+ * changes (DynDNS) while our uplink stays up, WireGuard keeps sending
+ * handshakes to the old address. So while the tunnel is down, look the name up
+ * again and move the peer to the result. The netif and the default route stay
+ * as they are, so client traffic can't bypass the tunnel meanwhile. */
+
+#define VPN_RERESOLVE_INTERVAL_S 60
+
+// Only accessed on the tcpip thread
+static bool endpoint_dns_pending = false;
+static ip_addr_t endpoint_last_ip;
+static struct netif *endpoint_dns_uplink = NULL;
+
+struct netif *__real_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest);
+
+/* In route-all mode the dead tunnel is still the default route, which leaves no
+ * route to a DNS server outside the uplink subnet. While an endpoint lookup is
+ * running, send the router's own packets to the DNS servers out the uplink.
+ * Forwarded packets never match: lwIP passes the client address as src, or NULL
+ * from ip4_route(); only an unbound local socket has src 0.0.0.0. */
+struct netif *__wrap_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest)
+{
+    if (endpoint_dns_pending && src != NULL && ip4_addr_isany_val(*src) &&
+        ip4_route(dest) == NULL) {
+        for (u8_t i = 0; i < DNS_MAX_SERVERS; i++) {
+            const ip_addr_t *server = dns_getserver(i);
+            if (IP_IS_V4(server) && !ip_addr_isany(server) &&
+                ip4_addr_cmp(dest, ip_2_ip4(server))) {
+                return endpoint_dns_uplink;
+            }
+        }
+    }
+    return __real_ip4_route_src_hook(src, dest);
+}
+
+static void endpoint_apply(const ip_addr_t *ip)
+{
+    // The tunnel may have recovered or been torn down during the lookup
+    if (!vpn_connected || !wg_ctx.netif || vpn_is_connected()) {
+        return;
+    }
+    if (esp_wireguard_update_endpoint(&wg_ctx, ip, (uint16_t)vpn_port) == ESP_OK &&
+        !ip_addr_cmp(ip, &endpoint_last_ip)) {
+        endpoint_last_ip = *ip;
+        ESP_LOGI(TAG, "VPN down, endpoint resolved to %s", ipaddr_ntoa(ip));
+    }
+}
+
+static void endpoint_dns_found(const char *name, const ip_addr_t *ip, void *arg)
+{
+    endpoint_dns_pending = false;
+    if (ip) {
+        endpoint_apply(ip);
+    } else {
+        ESP_LOGW(TAG, "VPN down, endpoint lookup failed");
+    }
+}
+
+static esp_err_t endpoint_reresolve_cb(void *ctx)
+{
+    ip_addr_t ip;
+    if (endpoint_dns_pending || !vpn_endpoint || ipaddr_aton(vpn_endpoint, &ip)) {
+        return ESP_OK;  // still running, or nothing to resolve
+    }
+
+    endpoint_dns_uplink = ctx;
+    // Set before the call: it sends the first query right away
+    endpoint_dns_pending = true;
+    err_t err = dns_gethostbyname(vpn_endpoint, &ip, endpoint_dns_found, NULL);
+    if (err == ERR_OK) {
+        /* Cached. The tunnel is down, so don't trust that answer for the rest
+         * of its TTL (up to a week): drop it and ask the server. */
+        dns_clear_cache();
+        err = dns_gethostbyname(vpn_endpoint, &ip, endpoint_dns_found, NULL);
+    }
+    if (err != ERR_INPROGRESS) {
+        endpoint_dns_pending = false;
+        if (err == ERR_OK) {
+            endpoint_apply(&ip);
+        }
+    }
+    return ESP_OK;
+}
+
+void vpn_check_endpoint(bool uplink_up)
+{
+    static uint32_t down_s = 0;
+
+    if (!vpn_enabled || !uplink_up || vpn_is_connected()) {
+        down_s = 0;
+        return;
+    }
+    if (++down_s < VPN_RERESOLVE_INTERVAL_S) {
+        return;
+    }
+    down_s = 0;
+
+    if (vpn_connected) {
+        // Looked up here because esp_netif may block on the tcpip thread
+#if CONFIG_ETH_UPLINK
+        esp_netif_t *uplink = esp_netif_get_handle_from_ifkey("ETH_DEF");
+#else
+        esp_netif_t *uplink = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+#endif
+        esp_netif_tcpip_exec(endpoint_reresolve_cb, esp_netif_get_netif_impl(uplink));
+    } else if (vpn_endpoint && vpn_endpoint[0]) {
+        // The initial connect failed, e.g. because DNS wasn't reachable
+        vpn_connect_task_start();
+    }
 }
 
 void init_sntp_if_needed(void)

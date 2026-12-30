@@ -47,6 +47,11 @@ void vpn_connect_task(void *pvParameters);
 bool vpn_connect_task_start(void);
 void init_sntp_if_needed(void);
 
+/* Call once per second. While the VPN is down with the uplink up, resolves the
+ * endpoint name again every minute and moves the peer to the new address
+ * (DynDNS), or retries a failed initial connect. */
+void vpn_check_endpoint(bool uplink_up);
+
 // VPN subnet helpers (for kill switch packet filtering)
 void vpn_set_subnet(uint32_t ip, uint32_t mask);
 bool vpn_in_subnet(uint32_t ip);

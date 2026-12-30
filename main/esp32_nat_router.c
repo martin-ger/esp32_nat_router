@@ -432,6 +432,8 @@ void * led_status_thread(void * p)
 #endif
         }
 
+        vpn_check_endpoint(ap_connect);
+
         /* Reconnect watchdog: restart if uplink has been down too long */
         if (reconnect_watchdog_s > 0
 #if !CONFIG_ETH_UPLINK
